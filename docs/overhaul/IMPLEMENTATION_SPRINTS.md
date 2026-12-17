@@ -1,0 +1,10 @@
+# Implementation sprints
+S0 discovery (2–3 days initial): full code inventory, baseline tests, competitor matrix, domain sources, interviews, ADRs. Gate: verified wedge and approved rule scope; no speculative rewrite.
+S1 evidence foundation (4–6 days): additive schema, provenance, XLSX mapping, entity resolution, temporal graph. Gate: exact import totals, traceability, migration and isolation tests.
+S2 forensic engine (5–7 days): carrier worksheet reconstruction, deterministic calculations, finding taxonomy, scenario engine, adversarial model adapter. Gate: holdout correctness, abstention, cost cap.
+S3 recovery workflow (3–5 days): prioritized findings, source viewer, review queue, indexed PDF/ZIP export. Gate: user can resolve a case without developer help; export reproducible.
+S4 product UX (3–5 days): desktop workspace, mobile capture, onboarding, accessibility, responsive layouts. Gate: physical device and browser usability tests.
+S5 commercial pilot (2–4 days): entitlements, free scan, one-time purchase, funnel, privacy and analytics. Gate: verified purchase/restore, 3 paid pilots target, measured contribution margin.
+S6 prevention (4–7 days, only after validation): document request portal, expiring evidence alerts, periodic imports. Gate: repeat usage and secure external upload.
+S7 broker expansion: explicit delegated access, multi-client isolation, portfolio reporting; only after demand.
+Durations are rough engineering estimates excluding research/review delays. Each sprint starts with scoped files and acceptance tests, ends with diff review, test evidence, cost ledger and unresolved issues. No merge/deploy without approval. Principal high-reasoning model handles S0 architecture, rules, financial correctness and final adversarial review; medium models implement bounded tasks. Max 2–3 concurrent agents, shared context pack, no repeated full repo scans.
