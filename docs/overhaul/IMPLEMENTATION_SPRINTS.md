@@ -1,10 +1,10 @@
-# Implementation sprints
-S0 discovery (2–3 days initial): full code inventory, baseline tests, competitor matrix, domain sources, interviews, ADRs. Gate: verified wedge and approved rule scope; no speculative rewrite.
-S1 evidence foundation (4–6 days): additive schema, provenance, XLSX mapping, entity resolution, temporal graph. Gate: exact import totals, traceability, migration and isolation tests.
-S2 forensic engine (5–7 days): carrier worksheet reconstruction, deterministic calculations, finding taxonomy, scenario engine, adversarial model adapter. Gate: holdout correctness, abstention, cost cap.
-S3 recovery workflow (3–5 days): prioritized findings, source viewer, review queue, indexed PDF/ZIP export. Gate: user can resolve a case without developer help; export reproducible.
-S4 product UX (3–5 days): desktop workspace, mobile capture, onboarding, accessibility, responsive layouts. Gate: physical device and browser usability tests.
-S5 commercial pilot (2–4 days): entitlements, free scan, one-time purchase, funnel, privacy and analytics. Gate: verified purchase/restore, 3 paid pilots target, measured contribution margin.
-S6 prevention (4–7 days, only after validation): document request portal, expiring evidence alerts, periodic imports. Gate: repeat usage and secure external upload.
-S7 broker expansion: explicit delegated access, multi-client isolation, portfolio reporting; only after demand.
-Durations are rough engineering estimates excluding research/review delays. Each sprint starts with scoped files and acceptance tests, ends with diff review, test evidence, cost ledger and unresolved issues. No merge/deploy without approval. Principal high-reasoning model handles S0 architecture, rules, financial correctness and final adversarial review; medium models implement bounded tasks. Max 2–3 concurrent agents, shared context pack, no repeated full repo scans.
+# Revised implementation sprints (supersedes initial schedule)
+S0 baseline and acquisition: run existing checks, inventory call sites/schema, verify live Cloudflare model contracts, build data catalog, recruit broker pilots, collect linked cases and approved jurisdiction sources. Gate: baseline reproduced, rights/consent recorded, initial labeled holdout and expert reviewer identified.
+S1 extraction upgrade: benchmark existing Llama/Markdown against Clairic candidates and Clef variants; reproduce ECWA failure; page provenance, schema registry, usage tracking. Gate: no regression in abstention, correct ECWA critical fields or safe review, holdout precision and cost measured.
+S2 evidence and ingestion: extend existing D1 tables additively, XLSX deterministic import, worksheet/invoice schemas, vendor alias review, work intervals, source viewer. Gate: exact cents, no dropped rows, reversible matches, migration/isolation tests.
+S3 domain rules and financial reconstruction: approved effective-dated rule registry, policy/worksheet parsing, rates/modifiers/rounding, conditional labor/material scenarios. Gate: independent expert-labeled calculations, unsupported rules abstain.
+S4 forensic intelligence: bounded read-only reasoning tools, independent perspectives, validated findings, evidence recovery planner, audit simulator. Gate: citations, no double counting, holdout precision, budget and adversarial tests.
+S5 commercial UX: desktop/mobile review, report export, free scan, paid rescue, entitlements, pilot funnel. Gate: purchase/restore, device/browser tests, paid pilots and measured margin.
+S6 prevention: scoped document requests, expiry alerts, incremental imports, recurring subscription only after demand.
+S7 broker expansion: delegated access, multi-client reporting, accounting sync only after validated demand.
+No fixed delivery promises; acquisition and expert review are critical path. High reasoning for S0/S3/S4 and final QA, medium for bounded implementation. Max 2–3 concurrent agents. No merge/deploy without approval. Preserve existing working baseline. See CURRENT_CAPABILITY_AUDIT, DATA_ACQUISITION_PLAN, CAPABILITY_DEPENDENCIES and CLOUDFLARE_INTELLIGENCE_SPEC.
