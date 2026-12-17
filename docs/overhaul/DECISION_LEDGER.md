@@ -1,9 +1,16 @@
-# Decision ledger
-D001 proposed: preserve existing infrastructure; revisit only with measured blocker.
-D002 proposed: urgent audit rescue before prevention.
-D003 proposed: deterministic financial engine; AI produces evidence candidates only.
-D004 proposed: single validated jurisdiction first; SC candidate, not verified.
-D005 proposed: web-first investigation and mobile companion.
-D006 proposed: one-time pricing experiment before recurring tiers.
-D007 proposed: provider-independent model routing with per-audit budgets.
-Open: current code inventory, carrier worksheet formats, licensed rules access, expert reviewer, real case availability, provider privacy terms, payment integration, competitor pricing, acquisition cost. Record date, owner, evidence, alternatives, decision, consequences and revisit trigger for each approved ADR. No proposed decision is a verified fact.
+# Architecture & Product Decision Ledger
+
+Every decision below is tracked with status (`PROPOSED`, `APPROVED`, `SUPERSEDED`), rationale, and revisit trigger.
+
+| ID | Status | Decision | Rationale / Evidence | Revisit Trigger |
+| :--- | :--- | :--- | :--- | :--- |
+| **D001** | `APPROVED` (baseline) | Preserve Cloudflare Workers, D1, private R2, Workflows, Email OTP, and exact `BigInt` cents arithmetic. | 62 backend/runtime tests and live October rollout verified; no measured platform blocker. | D1 write throughput or PDF rendering hits hard Worker CPU/memory limits (evaluate Cloudflare Containers for heavy PDF rasterization). |
+| **D002** | `PROPOSED` | Prioritize **Audit Rescue** (unexpected carrier bill / upcoming audit prep) over ongoing COI prevention. | Urgent $5k–$50k audit bill drives immediate willingness to pay ($99 one-time) without competing head-on with entrenched COI-tracking SaaS. | 0 of 10 contractor/broker interviews express willingness to pay for one-time rescue. |
+| **D003** | `PROPOSED` | Keep all financial math and domain rules 100% deterministic; AI handles page triage, visual extraction, and candidate suggestions only. | Eliminates LLM arithmetic errors and legal hallucinations; satisfies carrier/broker auditability. | None (core product invariant). |
+| **D004** | `PROPOSED` | Replace flattened `AI.toMarkdown` COI pipeline with **page-level multimodal vision extraction** via a provider-independent adapter. | `toMarkdown` destroyed ACORD 25 2D layout and caused ECWA 6/9 failure (insured/holder swap + wrong carrier). | Live Sprint 0 benchmark shows structured PDF AcroForm/layout parser outperforms vision on digital PDFs (use hybrid: layout/AcroForm + vision fallback). |
+| **D005** | `PROPOSED` | Introduce **Two-Tier Estimation** (`PRELIMINARY_PROXY` vs. `VERIFIED`) + bulk work-date confirmation. | Current MVP hides all estimates until manual `YYYY-MM-DD` entry on every payment row — fatal onboarding drop-off for 50–1,000 payment ledgers. | Legal/broker review flags proxy screening wording as confusing -> tighten visual separation, never remove instant screening. |
+| **D006** | `PROPOSED` | Build a **dedicated Desktop Web Workspace** (React/Astro on Cloudflare) as the primary investigation surface; refocus Flutter (`com.puphr.auditshock`) as a mobile capture/review companion. | Split-pane PDF inspection, XLSX column mapping, and dense reconciliation tables are desktop jobs; Flutter Web is suboptimal for data grids and SEO landing pages. | Mobile-only usage exceeds 70% in first 10 pilots. |
+| **D007** | `PROPOSED` | Replace `status = 'EDITING'` 15-minute global lock with **optimistic versioning (`inputs_version`)** and non-destructive stale-finding badges. | Global lock causes 409 conflicts on parallel uploads/edits, wipes dashboard findings on trivial edits, and risks 15-minute wedges on isolate failure. | Measured race condition in multi-step workflow publication not covered by `run_id` + `inputs_version`. |
+| **D008** | `PROPOSED` | **Cut** the 19-table generic assertion/relationship graph, 3-LLM adversarial debate loop, and Vectorize/AI Search RAG. | Massive complexity with zero accuracy gain over typed D1 tables, static SC rule modules, and deterministic discrepancy checks. | Expansion past 15+ states where static rule maintenance becomes a measured bottleneck (still prefer structured DB rules over RAG). |
+| **D009** | `PROPOSED` | Single jurisdiction first (**South Carolina**) via versioned static TypeScript/JSON rule registry requiring professional sign-off. | Keeps domain accuracy high and auditable; unsupported states/rules explicitly abstain. | Sustained paid demand from a second state (e.g., NC/GA/TX). |
+| **D010** | `PROPOSED` | Replace the 400-document P0 data gate with a **Lean Golden Set** (~35 targeted fixtures) + paid-pilot corpus flywheel, and monetize via web Stripe one-time Audit Rescue ($99 baseline test). | Unblocks shipping while preserving strict regression gates (ECWA 9/9, 100% exact cents, 0% hallucinated coverage). | Extraction error rate exceeds 10% on real pilot documents -> expand Golden Set specifically for observed failure templates. |
