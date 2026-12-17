@@ -1,0 +1,2 @@
+# AuditShock 2.0 overhaul
+Status: proposed, implementation not authorized by this planning branch. Start with PRODUCT_STRATEGY, then IMPLEMENTATION_SPRINTS. Existing README documents Flutter, Workers/D1/R2, OTP, workflow, CSV ingestion and confirmed full-payment exposure. These are documented baseline capabilities, not independently verified code behavior. Preserve com.puphr.auditshock and existing deployments. No merge/deploy until approval. All prices, timelines and targets are hypotheses. Domain and competitor validation are mandatory gates.
