@@ -1,17 +1,28 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { apiClient } from '../lib/api';
+import { trackFunnelEvent, type FunnelIntent } from '../lib/funnel';
 
 interface Props {
+  intent: FunnelIntent;
+  jurisdiction: string;
+  onBackToLanding?: () => void;
   onAuthenticated: () => void;
 }
 
-export function LoginView({ onAuthenticated }: Props) {
+export function LoginView({ intent, jurisdiction, onBackToLanding, onAuthenticated }: Props) {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    trackFunnelEvent('otp_screen_opened', {
+      workflowMode: intent,
+      jurisdiction,
+    });
+  }, [intent, jurisdiction]);
 
   async function handleRequestOtp(e: React.FormEvent) {
     e.preventDefault();
@@ -44,16 +55,31 @@ export function LoginView({ onAuthenticated }: Props) {
   }
 
   return (
-    <div className="container" style={{ maxWidth: 460, paddingTop: 72 }}>
+    <div className="container" style={{ maxWidth: 480, paddingTop: 56 }}>
       <div className="card">
-        <div className="brand" style={{ marginBottom: 12 }}>
-          <span className="brand-mark">A</span>
-          <span>AuditShock 2.0</span>
+        <div className="space-between" style={{ marginBottom: 14 }}>
+          <div className="brand">
+            <span className="brand-mark">A</span>
+            <span>AuditShock 2.0</span>
+          </div>
+          {onBackToLanding && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onBackToLanding}>
+              &larr; Overview
+            </button>
+          )}
         </div>
-        <h1 style={{ margin: '0 0 8px', fontSize: 24 }}>Workers&apos; Comp Audit Rescue</h1>
+
+        <div className="row" style={{ marginBottom: 10 }}>
+          <span className="badge badge-info">
+            {intent === 'BILL_RESCUE' ? 'Audit Bill Rescue' : 'Upcoming Audit Prep'}
+          </span>
+          <span className="badge badge-ok">State: {jurisdiction}</span>
+        </div>
+
+        <h1 style={{ margin: '0 0 8px', fontSize: 24 }}>Open Your Free Audit Scan</h1>
         <p className="muted" style={{ marginTop: 0, fontSize: 14 }}>
-          Reconstruct unexpected carrier audit bills, inspect subcontractor COIs side-by-side, and export a
-          defensible evidence packet for your broker.
+          Passwordless email login. No credit card required — upload your QuickBooks CSV/XLSX ledger and COIs
+          immediately after verifying your 6-digit code.
         </p>
 
         {error && <div className="banner banner-error">{error}</div>}
@@ -120,6 +146,11 @@ export function LoginView({ onAuthenticated }: Props) {
             </button>
           </form>
         )}
+
+        <p className="muted" style={{ margin: '14px 0 0', fontSize: 12 }}>
+          Private Cloudflare R2 storage • 100% Cloudflare Workers AI (Zero Data Retention) • Delete your audit
+          anytime.
+        </p>
       </div>
     </div>
   );

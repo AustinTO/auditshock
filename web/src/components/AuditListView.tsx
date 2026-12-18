@@ -1,21 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import { apiClient, type AuditSummaryRow } from '../lib/api';
 import { FALLBACK_US_JURISDICTIONS, type JurisdictionOption } from '../lib/jurisdictions';
+import { type FunnelIntent } from '../lib/funnel';
 
 interface Props {
+  defaultMode?: FunnelIntent;
+  defaultJurisdiction?: string;
   onSelectAudit: (auditId: string) => void;
 }
 
-export function AuditListView({ onSelectAudit }: Props) {
+export function AuditListView({
+  defaultMode = 'BILL_RESCUE',
+  defaultJurisdiction = 'SC',
+  onSelectAudit,
+}: Props) {
   const [audits, setAudits] = useState<AuditSummaryRow[]>([]);
   const [jurisdictions, setJurisdictions] = useState<JurisdictionOption[]>(FALLBACK_US_JURISDICTIONS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<'BILL_RESCUE' | 'PREP'>('BILL_RESCUE');
+  const [mode, setMode] = useState<FunnelIntent>(defaultMode);
   const [name, setName] = useState('');
   const [policyStart, setPolicyStart] = useState('2025-01-01');
   const [policyEnd, setPolicyEnd] = useState('2025-12-31');
-  const [jurisdiction, setJurisdiction] = useState('SC');
+  const [jurisdiction, setJurisdiction] = useState(defaultJurisdiction);
   const [creating, setCreating] = useState(false);
 
   async function refresh() {
