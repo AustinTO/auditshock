@@ -1,21 +1,23 @@
 # AuditShock 2.0
 
-Workers' compensation premium-audit rescue and preparation platform: reconcile subcontractor CSV/XLSX payment ledgers against reviewed coverage certificates and carrier audit worksheets, reconstruct multi-rate premiums deterministically, and export an indexed evidence packet for your broker or auditor.
+Workers' compensation premium-audit rescue and preparation platform: reconcile subcontractor CSV/XLSX payment ledgers against reviewed coverage certificates and carrier audit worksheets, reconstruct multi-rate premiums deterministically across 47 US private-market states (with explicit abstention on the 4 monopolistic state funds), and export an indexed evidence packet for your broker or auditor.
 
 Results organize documentary support under explicit user-confirmed assumptions; they do not establish legal insurance coverage or guarantee carrier acceptance.
 
 ---
 
-## Architecture
+## Architecture (Single Cloudflare Worker Deployment — No Pages)
 
-* **Backend (`worker/`):** Cloudflare Workers (Hono `/v1` API), D1 (SQLite migrations `0001`–`0010`), private R2, Cloudflare Workflows, Email Service OTP auth, and hourly `object_cleanup` cron.
+* **Unified Cloudflare Worker (`worker/` + `web/dist` via Workers Static Assets):**
+  * Serves the Hono `/v1` API, `/health`, Cloudflare Workflows, D1 (SQLite migrations `0001`–`0011`), private R2, Email Service OTP auth, hourly `object_cleanup` cron, **and** the compiled `web/dist` funnel & desktop workspace from a single `wrangler.jsonc` (`assets.directory: "../web/dist"`, `not_found_handling: "single-page-application"`, `run_worker_first: ["/v1/*", "/health"]`).
+  * Same-origin `/v1` API calls in production — no separate Pages project, no cross-origin CORS preflights.
 * **100% Cloudflare Workers AI (Zero Data Retention):**
   * **PDFs:** Pure-JS `pdf-lib` page inspection/splitting -> `@cf/cloudflare/clairic-flash` (1-pass non-text page triage) -> `@cf/cloudflare/clairic` (27B native PDF typed COI/policy extraction with per-field `p_null`/`confidence` degradation).
   * **Camera Photos:** `@cf/cloudflare/clef-flash` (`images[]` triage) -> `@cf/cloudflare/clairic` (`images[]`).
   * **Candidate Vendor Matching:** Deterministic alias/token similarity + `@cf/cloudflare/clef-flash` / `@cf/cloudflare/clef-2` (strictly candidate-only, never auto-confirmed).
   * **Complex Carrier Worksheets:** Escalation-only `@cf/deepseek-ai/deepseek-v4.1-flash-1214` validated deterministically against `BigInt` math.
   * **Budget Controls:** Every call logs `passes`, tokens, and micro-USD cost to `ai_usage_ledger` with per-audit spend caps ($1.00 screening / $3.00 bill rescue).
-* **Desktop Web Workspace (`web/`):** React 19 + Vite + TypeScript + `pdfjs-dist` split-pane PDF evidence viewer, forgiving CSV/XLSX import mapping preview, reversible vendor alias merge/split, bulk work-date confirmation, multi-rate + modifier waterfall editor, non-overlap What-If simulator, Stripe Audit Rescue checkout, and ZIP/PDF Evidence Packet export.
+* **Public Conversion Funnel & Desktop Web Workspace (`web/`):** React 19 + Vite + TypeScript + `pdfjs-dist` — interactive 51-state Exposure Calculator, state landing routes (`/rescue`, `/prep`, `/states/:code`), non-PII funnel telemetry (`POST /v1/funnel/events`), split-pane PDF evidence viewer, forgiving CSV/XLSX import mapping preview, reversible vendor alias merge/split, bulk work-date confirmation, multi-rate + modifier waterfall editor, non-overlap What-If simulator, Stripe Audit Rescue checkout, and ZIP/PDF Evidence Packet export.
 * **Flutter Mobile Companion (`mobile/`):** Android/iOS capture and quick-review companion (`com.puphr.auditshock`) sharing the `/v1` API.
 
 See [`docs/overhaul/README.md`](docs/overhaul/README.md) for the complete architecture, domain rules, and sprint plan.
@@ -24,29 +26,19 @@ See [`docs/overhaul/README.md`](docs/overhaul/README.md) for the complete archit
 
 ## Run Locally
 
-### 1. Cloudflare Worker API (`worker/`)
-
+### 1. Install Dependencies & Build Web Assets
 ```sh
-cd worker
-npm install
+cd web && npm install && npm run build
+cd ../worker && npm install
 cp .env.example .dev.vars
 npx wrangler d1 migrations apply AUDITSHOCK_DB --local
 npx wrangler dev
 ```
+Open `http://localhost:8787` to run the full funnel, desktop workspace, and `/v1` API from a single local Worker.
 
-### 2. Desktop Web Workspace (`web/`)
+For fast frontend HMR during UI edits, run `cd web && npm run dev` in a second terminal (`vite.config.ts` automatically proxies `/v1` and `/health` to `http://127.0.0.1:8787`) and open `http://localhost:5173`.
 
-```sh
-cd web
-npm install
-cp .env.example .env.local
-npm run dev
-```
-
-Open `http://localhost:5173`. Ensure `CORS_ORIGIN=http://localhost:5173` is set in `worker/.dev.vars`.
-
-### 3. Flutter Mobile Companion (`mobile/`)
-
+### 2. Flutter Mobile Companion (`mobile/`)
 ```sh
 cd mobile
 flutter pub get
@@ -58,23 +50,21 @@ flutter run --dart-define=AUDITSHOCK_API_URL=http://localhost:8787/v1
 ## Verification & Benchmarks
 
 ```sh
-# Worker typecheck, SQLite/unit suites, Golden Eval fixtures, and Workerd runtime suite
-cd worker
+# 1. Build Web Workspace & run Worker typecheck, unit/SQLite/Golden Eval suites, and Workerd runtime suite
+cd web && npm install && npm run build
+cd ../worker
+npm install
 npm run check
 npm run test:runtime
 npm run build
 
-# Opt-in live Cloudflare Workers AI benchmark on ECWA page 32 (requires /tmp/auditshock-ecwa-certificate.pdf & Poppler)
+# 2. Opt-in live Cloudflare Workers AI benchmark on ECWA page 32 (requires /tmp/auditshock-ecwa-certificate.pdf & Poppler)
 npx esbuild scripts/live-clairic-smoke.ts \
   --bundle --platform=node --format=esm --packages=external \
   --outfile=/tmp/auditshock-live-clairic-smoke.mjs
 AUDITSHOCK_LIVE_AI=1 AUDITSHOCK_RUNS=3 node /tmp/auditshock-live-clairic-smoke.mjs
 
-# Desktop Web Workspace
-cd ../web
-npm run build
-
-# Flutter Mobile Companion
+# 3. Flutter Mobile Companion
 cd ../mobile
 flutter analyze
 flutter test
@@ -82,12 +72,12 @@ flutter test
 
 ---
 
-## Production Configuration
+## Production Deployment (Single Worker)
 
-Configure D1, private R2, Workflows, Workers AI, and Email Service in `worker/wrangler.jsonc`. Set runtime secrets via `wrangler secret put`:
-* `CORS_ORIGIN` (comma-separated allowed web origins)
-* `WEB_APP_ORIGIN` (canonical web origin for Stripe redirects)
+Configure D1, private R2, Workflows, Workers AI, Email Service, and Static Assets in `worker/wrangler.jsonc`. Set runtime secrets via `wrangler secret put`:
 * `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and optional `AUDIT_RESCUE_PRICE_CENTS` (default `9900`)
+* Optional `WEB_APP_ORIGIN` (if your custom domain differs from the Worker URL)
+* Optional `CORS_ORIGIN` (only needed for external cross-origin clients such as Flutter Web)
 * Optional `AI_GATEWAY_ID` (enforces `collectLog: false, skipCache: true` on sensitive payloads)
 
-Apply migrations `0007`–`0010` to a backed-up staging database before production. Keep signing material, keystores, `.dev.vars`, and database backups outside version control.
+Apply migrations `0007`–`0011` to a backed-up staging database, then deploy both the Worker and web static assets atomically with `cd worker && npm run deploy`. Keep signing material, keystores, `.dev.vars`, and database backups outside version control.
