@@ -21,6 +21,7 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
   const [uploading, setUploading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [importModalDoc, setImportModalDoc] = useState<{ id: string; filename: string } | null>(null);
@@ -53,6 +54,19 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
   }
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const checkoutState = params.get('checkout');
+    if (checkoutState === 'success') {
+      setNotice('Payment received! Your Audit Rescue Evidence Packet unlock will activate momentarily.');
+      params.delete('checkout');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    } else if (checkoutState === 'cancelled') {
+      setError('Checkout cancelled. Your uploaded documents remain freely accessible.');
+      params.delete('checkout');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
     void refreshAll();
   }, [auditId]);
 
@@ -201,6 +215,22 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
     }
   }
 
+  async function handleDeleteAudit() {
+    const confirmed = window.confirm(
+      'Permanently delete this audit and queue all uploaded R2 documents for deletion? This cannot be undone.'
+    );
+    if (!confirmed) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      await apiClient.deleteAudit(auditId);
+      onBack();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to delete audit.');
+      setDeleting(false);
+    }
+  }
+
   if (loading || !results) {
     return (
       <div className="container">
@@ -213,6 +243,7 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
   const entitlement = forensics?.entitlement ?? results.entitlement;
   const report = forensics?.report;
   const reconstruction = report?.reconstruction;
+  const ledgerDocs = documents.filter((d: any) => /\.(csv|xlsx)$/i.test(d.original_filename || ''));
 
   return (
     <div className="container grid" style={{ gap: 18 }}>
@@ -268,6 +299,14 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
               Unlock Audit Rescue ($99)
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            disabled={deleting || audit.status === 'PROCESSING'}
+            onClick={() => void handleDeleteAudit()}
+          >
+            {deleting ? 'Deleting...' : 'Delete'}
+          </button>
         </div>
       </div>
 
@@ -386,6 +425,29 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
               Confirm Policy &amp; Rate
             </button>
           </form>
+
+          {ledgerDocs.length > 0 && (
+            <div className="card-subtle space-between">
+              <div>
+                <div className="label">Uploaded Vendor Ledgers</div>
+                <span className="muted" style={{ fontSize: 13 }}>
+                  Re-open column mapping or inspect skipped summary/TOTAL rows anytime.
+                </span>
+              </div>
+              <div className="row">
+                {ledgerDocs.map((doc: any) => (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setImportModalDoc({ id: doc.id, filename: doc.original_filename })}
+                  >
+                    Map / Preview: {doc.original_filename}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="card grid" style={{ gap: 12 }}>
             <div className="space-between">
