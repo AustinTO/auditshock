@@ -2,10 +2,12 @@
   "name": "auditshock-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-06",
-  "workers_dev": true,
   "observability": {
     "enabled": true
   },
+  // Keep workers.dev active during transition so existing installed mobile APKs keep working.
+  "workers_dev": true,
+  // Custom Worker domain until auditshock.app is purchased (swap pattern & WEB_APP_ORIGIN to auditshock.app on cutover).
   "routes": [
     {
       "pattern": "auditshock.app.puphr.com",

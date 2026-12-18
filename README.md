@@ -2,6 +2,8 @@
 
 Workers' compensation premium-audit rescue and preparation platform: reconcile subcontractor CSV/XLSX payment ledgers against reviewed coverage certificates and carrier audit worksheets, reconstruct multi-rate premiums deterministically across 47 US private-market states (with explicit abstention on the 4 monopolistic state funds), and export an indexed evidence packet for your broker or auditor.
 
+**Active Worker Domain:** `https://auditshock.app.puphr.com` (interim Cloudflare Worker Custom Domain until `auditshock.app` is purchased).
+
 Results organize documentary support under explicit user-confirmed assumptions; they do not establish legal insurance coverage or guarantee carrier acceptance.
 
 ---
@@ -9,8 +11,8 @@ Results organize documentary support under explicit user-confirmed assumptions; 
 ## Architecture (Single Cloudflare Worker Deployment — No Pages)
 
 * **Unified Cloudflare Worker (`worker/` + `web/dist` via Workers Static Assets):**
-  * Custom domain: **`https://auditshock.app.puphr.com`** (configured in `worker/wrangler.jsonc` via `routes[].custom_domain: true` until `auditshock.app` is purchased; `workers_dev: true` stays enabled during transition so older mobile builds keep working).
   * Serves the Hono `/v1` API, `/health`, Cloudflare Workflows, D1 (SQLite migrations `0001`–`0011`), private R2, Email Service OTP auth, hourly `object_cleanup` cron, **and** the compiled `web/dist` funnel & desktop workspace from a single `wrangler.jsonc` (`assets.directory: "../web/dist"`, `not_found_handling: "single-page-application"`, `run_worker_first: ["/v1/*", "/health"]`).
+  * Bound to custom Worker domain `auditshock.app.puphr.com` (`custom_domain: true`) with `workers_dev: true` retained during mobile transition.
   * Same-origin `/v1` API calls in production — no separate Pages project, no cross-origin CORS preflights.
 * **100% Cloudflare Workers AI (Zero Data Retention):**
   * **PDFs:** Pure-JS `pdf-lib` page inspection/splitting -> `@cf/cloudflare/clairic-flash` (1-pass non-text page triage) -> `@cf/cloudflare/clairic` (27B native PDF typed COI/policy extraction with per-field `p_null`/`confidence` degradation).
@@ -73,13 +75,15 @@ flutter test
 
 ---
 
-## Production Deployment & Custom Domain
+## Production Deployment & Custom Domain Cutover
 
-* **Temporary Custom Domain:** `https://auditshock.app.puphr.com` is bound in `worker/wrangler.jsonc` (`custom_domain: true`). Requires the `puphr.com` zone to be active on your Cloudflare account with no conflicting CNAME record for `auditshock.app.puphr.com`.
-* **Future Migration to `auditshock.app`:** Once `auditshock.app` is purchased and onboarded to Cloudflare, swap `auditshock.app.puphr.com` -> `auditshock.app` in `worker/wrangler.jsonc`, `worker/src/api/index.ts`, `mobile/lib/api/api_client.dart`, and `web/index.html` (plus your Stripe webhook endpoint URL), and remove the old edge cert under `SSL/TLS > Edge Certificates` after detaching the old hostname.
-* **Runtime Secrets (`wrangler secret put`):**
-  * `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (register webhook at `https://auditshock.app.puphr.com/v1/webhooks/stripe`), and optional `AUDIT_RESCUE_PRICE_CENTS` (default `9900`)
-  * Optional `CORS_ORIGIN` (only needed for external cross-origin clients such as Flutter Web)
-  * Optional `AI_GATEWAY_ID` (enforces `collectLog: false, skipCache: true` on sensitive payloads)
-
-Apply migrations `0007`–`0011` to a backed-up staging database, then deploy both the Worker and web static assets atomically with `cd worker && npm run deploy`. Keep signing material, keystores, `.dev.vars`, and database backups outside version control.
+1. **Interim Domain (`auditshock.app.puphr.com`):** Ensure `puphr.com` is an active zone in your Cloudflare account with no conflicting DNS record for `auditshock.app.puphr.com`. Cloudflare Workers Custom Domains automatically creates the DNS record and dedicated edge SSL certificate for the multi-level subdomain on `wrangler deploy`.
+2. **Runtime Secrets (`wrangler secret put`):**
+   * `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (webhook endpoint: `https://auditshock.app.puphr.com/v1/webhooks/stripe`), and optional `AUDIT_RESCUE_PRICE_CENTS` (default `9900`)
+   * Optional `CORS_ORIGIN` (only needed for external cross-origin clients such as Flutter Web)
+   * Optional `AI_GATEWAY_ID` (enforces `collectLog: false, skipCache: true` on sensitive payloads)
+3. **Deploy:** Back up staging/prod D1, apply migrations `0007`–`0011`, and deploy both the Worker and web static assets atomically with `cd worker && npm run deploy`.
+4. **Future Cutover to `auditshock.app`:** Once `auditshock.app` is purchased and active on Cloudflare:
+   * Add `{ "pattern": "auditshock.app", "custom_domain": true }` to `worker/wrangler.jsonc` `routes` and update `WEB_APP_ORIGIN` to `https://auditshock.app` (optionally keep `auditshock.app.puphr.com` briefly or redirect it).
+   * Update canonical/OG URLs in `web/index.html`, default `baseUrl` in `mobile/lib/api/api_client.dart`, and the Stripe webhook endpoint URL.
+   * Keep signing material, keystores, `.dev.vars`, and database backups outside version control.
