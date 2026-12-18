@@ -40,7 +40,6 @@ function parseZipDirectory(bytes: Uint8Array): Map<string, ZipEntry> {
   if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
     throw new Error('Invalid XLSX archive signature');
   }
-  // Locate End of Central Directory (signature 0x06054b50) within last 65 KiB.
   const searchStart = Math.max(0, bytes.length - 65557);
   let eocdOffset = -1;
   for (let i = bytes.length - 22; i >= searchStart; i--) {
@@ -101,7 +100,9 @@ async function inflateBounded(
   compressed: Uint8Array,
   remainingBudget: number
 ): Promise<Uint8Array> {
-  const stream = new Blob([compressed]).stream().pipeThrough(
+  const copy = new Uint8Array(compressed.byteLength);
+  copy.set(compressed);
+  const stream = new Blob([copy]).stream().pipeThrough(
     new DecompressionStream('deflate-raw' as CompressionFormat)
   );
   const reader = stream.getReader();
@@ -190,7 +191,6 @@ function columnLettersToIndex(letters: string): number {
 
 function excelSerialToIsoDate(serial: number): string | null {
   if (!Number.isFinite(serial) || serial < 1 || serial > 2958465) return null;
-  // Excel 1900 epoch (adjusting for Lotus 1-2-3 leap-year bug where serial 60 = 1900-02-29).
   const wholeDays = Math.floor(serial);
   const adjustedDays = wholeDays > 60 ? wholeDays - 1 : wholeDays;
   const epochMs = Date.UTC(1899, 11, 31) + adjustedDays * 86400000;
@@ -255,7 +255,10 @@ function parseSharedStrings(xml: string): string[] {
   return strings;
 }
 
-function resolveWorkbookSheets(workbookXml: string, relsXml: string | null): Array<{ name: string; target: string }> {
+function resolveWorkbookSheets(
+  workbookXml: string,
+  relsXml: string | null
+): Array<{ name: string; target: string }> {
   const relMap = new Map<string, string>();
   if (relsXml) {
     const relRe = /<Relationship\b([^>]*)\/?>/g;
@@ -369,7 +372,7 @@ function parseWorksheetRows(
 
 export async function parseXlsxWorkbook(
   bytes: Uint8Array,
-  requestedSheetName?: string
+  requestedSheetName?: string | undefined
 ): Promise<ParsedXlsxSheet> {
   const entries = parseZipDirectory(bytes);
   const budget = { remaining: MAX_XLSX_UNCOMPRESSED_BYTES };

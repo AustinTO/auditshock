@@ -4,14 +4,14 @@ import { parseXlsxWorkbook } from './xlsx';
 import { normalizeName } from '../matching/normalize-name';
 
 export interface LedgerColumnMapping {
-  headerRowIndex?: number;
-  vendor: string;
-  amount: string;
-  date?: string;
-  memo?: string;
-  workStart?: string;
-  workEnd?: string;
-  classCode?: string;
+  headerRowIndex?: number | undefined;
+  vendor?: string | undefined;
+  amount?: string | undefined;
+  date?: string | undefined;
+  memo?: string | undefined;
+  workStart?: string | undefined;
+  workEnd?: string | undefined;
+  classCode?: string | undefined;
 }
 
 export interface ParsedForgivingLedgerRow {
@@ -19,11 +19,11 @@ export interface ParsedForgivingLedgerRow {
   vendorName: string;
   normalizedVendorName: string;
   amountCents: number;
-  paymentDate?: string;
-  workStartDate?: string;
-  workEndDate?: string;
-  memo?: string;
-  classCode?: string;
+  paymentDate?: string | undefined;
+  workStartDate?: string | undefined;
+  workEndDate?: string | undefined;
+  memo?: string | undefined;
+  classCode?: string | undefined;
 }
 
 export interface SkippedLedgerRow {
@@ -44,8 +44,15 @@ export interface LedgerImportPreview {
   sheetName: string | null;
   headerRowIndex: number;
   headers: string[];
-  mapping: Required<Pick<LedgerColumnMapping, 'vendor' | 'amount'>> &
-    Omit<LedgerColumnMapping, 'vendor' | 'amount' | 'headerRowIndex'>;
+  mapping: {
+    vendor: string;
+    amount: string;
+    date?: string | undefined;
+    memo?: string | undefined;
+    workStart?: string | undefined;
+    workEnd?: string | undefined;
+    classCode?: string | undefined;
+  };
   rows: ParsedForgivingLedgerRow[];
   skippedRows: SkippedLedgerRow[];
   rejectedRows: RejectedLedgerRow[];
@@ -108,7 +115,7 @@ function pickHeader(normalizedHeaders: string[], candidates: string[]): string |
 
 function detectHeaderRow(
   matrix: string[][],
-  override?: Partial<LedgerColumnMapping>
+  override?: LedgerColumnMapping | undefined
 ): { headerRowIndex: number; headers: string[]; normalizedHeaders: string[] } {
   if (override?.headerRowIndex !== undefined) {
     const row = matrix[override.headerRowIndex];
@@ -149,10 +156,10 @@ function isSummaryVendorLabel(vendor: string): boolean {
 
 export async function previewLedgerImport(input: {
   filename: string;
-  mimeType?: string;
+  mimeType?: string | undefined;
   bytes: Uint8Array;
-  sheetName?: string;
-  mapping?: Partial<LedgerColumnMapping>;
+  sheetName?: string | undefined;
+  mapping?: LedgerColumnMapping | undefined;
 }): Promise<LedgerImportPreview> {
   const isXlsx =
     /\.xlsx$/i.test(input.filename) ||
@@ -231,7 +238,6 @@ export async function previewLedgerImport(input: {
       continue;
     }
 
-    // QuickBooks / Excel footer row with blank vendor, blank date/memo, and only a grand-total amount.
     const otherTextPresent = cols.some(
       (cell, idx) => idx !== vendorIdx && idx !== amountIdx && cell.trim() !== ''
     );
