@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiClient, ApiError } from '../lib/api';
 import { formatCents, formatMicrosUsd, humanizeCode } from '../lib/format';
+import { trackFunnelEvent } from '../lib/funnel';
 import { FALLBACK_US_JURISDICTIONS } from '../lib/jurisdictions';
 import { EvidenceSplitPane } from './EvidenceSplitPane';
 import { ImportWizardModal } from './ImportWizardModal';
@@ -211,6 +212,10 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
 
   async function handleUpgrade() {
     setError(null);
+    trackFunnelEvent('checkout_clicked', {
+      workflowMode: results?.audit?.workflow_mode === 'PREP' ? 'PREP' : 'BILL_RESCUE',
+      jurisdiction: results?.audit?.jurisdiction || 'SC',
+    });
     try {
       const session = await apiClient.startCheckout(auditId);
       window.location.href = session.checkoutUrl;
