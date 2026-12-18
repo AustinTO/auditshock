@@ -71,7 +71,17 @@ afterAll(() => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-describe('Sprint 3 API: Rates, Carrier Worksheets, Forensics, Scenarios, Stripe Entitlements & Export', () => {
+describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Scenarios, Stripe Entitlements & Export', () => {
+  it('exposes the 51-jurisdiction US catalog (47 supported + 4 monopolistic abstentions)', async () => {
+    const res = await request('/jurisdictions', undefined, null, 'GET');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.total).toBe(51);
+    expect(body.supported_count).toBe(47);
+    expect(body.jurisdictions.find((j) => j.code === 'NY')?.bureauAcronym).toBe('NYCIRB');
+    expect(body.jurisdictions.find((j) => j.code === 'WA')?.supported).toBe(false);
+  });
+
   it('reconstructs carrier worksheets, evaluates scenarios, enforces 402 export gate, unlocks via signed Stripe webhook, and blocks IDOR', async () => {
     const createRes = await request('/audits', {
       name: '2025 SC Rescue Case',
@@ -155,6 +165,7 @@ describe('Sprint 3 API: Rates, Carrier Worksheets, Forensics, Scenarios, Stripe 
     expect(forensicsRes.status).toBe(200);
     const forensics = await forensicsRes.json();
     expect(forensics.entitlement.tier).toBe('FREE_SCAN');
+    expect(forensics.jurisdiction_profile.code).toBe('SC');
     expect(forensics.report.ruleStatus.primaryRuleId).toBe('sc-uninsured-sub-full-payment-v1');
     expect(forensics.report.findings.some((f) => f.category === 'DUPLICATE_CARRIER_CHARGE')).toBe(true);
     expect(forensics.report.findings.some((f) => f.category === 'RATE_MISMATCH')).toBe(true);
