@@ -86,7 +86,7 @@ protectedApi.post('/auth/logout', async (c) => {
   return c.json({ success: true });
 });
 protectedApi.get('/audits', async (c) => {
-  const { results } = await c.env.AUDITSHOCK_DB.prepare('SELECT id, name, status, created_at FROM audits WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 100').bind(c.get('userId')).all();
+  const { results } = await c.env.AUDITSHOCK_DB.prepare('SELECT id, name, status, inputs_version, findings_inputs_version, jurisdiction, workflow_mode, created_at FROM audits WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 100').bind(c.get('userId')).all();
   return c.json({ audits: results });
 });
 
@@ -201,7 +201,10 @@ protectedApi.post('/audits/:auditId/analyze', async (c) => {
   const documents = await c.env.AUDITSHOCK_DB.prepare('SELECT COUNT(*) AS count FROM documents WHERE audit_id = ?').bind(auditId).first<{ count: number }>();
   if (!documents?.count) return c.json({ error: 'Upload documents before analysis' }, 400);
   const runId = crypto.randomUUID();
-  const claim = await c.env.AUDITSHOCK_DB.batch([c.env.AUDITSHOCK_DB.prepare("UPDATE audits SET status = 'PROCESSING', workflow_id = ?, mutation_lease_id = NULL, mutation_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'PROCESSING' AND (status <> 'EDITING' OR mutation_expires_at <= ?) RETURNING id").bind(runId, auditId, Date.now()), c.env.AUDITSHOCK_DB.prepare('DELETE FROM findings WHERE audit_id = ? AND EXISTS(SELECT id FROM audits WHERE id = ? AND workflow_id = ?)').bind(auditId, auditId, runId)]);
+  const claim = await c.env.AUDITSHOCK_DB.batch([
+    c.env.AUDITSHOCK_DB.prepare("UPDATE audits SET status = 'PROCESSING', workflow_id = ?, mutation_lease_id = NULL, mutation_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'PROCESSING' RETURNING id").bind(runId, auditId),
+    c.env.AUDITSHOCK_DB.prepare('DELETE FROM findings WHERE audit_id = ? AND EXISTS(SELECT id FROM audits WHERE id = ? AND workflow_id = ?)').bind(auditId, auditId, runId)
+  ]);
   if (!claim[0]?.results.length) return c.json({ error: 'Analysis already running' }, 409);
   try {
     await c.env.AUDIT_WORKFLOW.create({ id: runId, params: { auditId, runId } });
@@ -217,17 +220,21 @@ protectedApi.get('/audits/:auditId/status', async (c) => {
   const auditId = c.req.param('auditId');
   const userId = c.get('userId');
 
-  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT status FROM audits WHERE id = ? AND user_id = ?').bind(auditId, userId).first<{ status: string }>();
+  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT status, inputs_version, findings_inputs_version FROM audits WHERE id = ? AND user_id = ?').bind(auditId, userId).first<{ status: string; inputs_version: number; findings_inputs_version: number }>();
   if (!audit) return c.json({ error: 'Not found' }, 404);
 
-  return c.json({ status: audit.status });
+  return c.json({
+    status: audit.status,
+    inputs_version: audit.inputs_version,
+    findings_stale: Number(audit.findings_inputs_version ?? 0) < Number(audit.inputs_version ?? 1)
+  });
 });
 
 protectedApi.get('/audits/:auditId/results', async (c) => {
   const auditId = c.req.param('auditId');
   const userId = c.get('userId');
 
-  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT * FROM audits WHERE id = ? AND user_id = ?').bind(auditId, userId).first();
+  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT * FROM audits WHERE id = ? AND user_id = ?').bind(auditId, userId).first<any>();
   if (!audit) return c.json({ error: 'Not found' }, 404);
 
   const { results: vendors } = await c.env.AUDITSHOCK_DB.prepare('SELECT * FROM vendors WHERE audit_id = ?').bind(auditId).all();
@@ -237,9 +244,11 @@ protectedApi.get('/audits/:auditId/results', async (c) => {
   const { results: coverages } = await c.env.AUDITSHOCK_DB.prepare('SELECT * FROM coverage_records WHERE audit_id = ?').bind(auditId).all();
 
   const { results: documents } = await c.env.AUDITSHOCK_DB.prepare('SELECT id, original_filename, processing_status, document_type, review_error FROM documents WHERE audit_id = ?').bind(auditId).all();
+  const findingsStale = Number(audit.findings_inputs_version ?? 0) < Number(audit.inputs_version ?? 1);
   return c.json({
     documents,
     audit,
+    findings_stale: findingsStale,
     vendors,
     payments,
     findings,
@@ -298,7 +307,7 @@ protectedApi.post('/audits/:auditId/documents/:docId/coverage', async (c) => {
   if (!audit) return c.json({ error: 'Not found' }, 404);
   const body = coverageReviewSchema.parse(await c.req.json());
   createAuditSchema.parse({ policy_period_start: body.effective_date, policy_period_end: body.expiration_date });
-  const doc = await c.env.AUDITSHOCK_DB.prepare("SELECT id FROM documents WHERE id = ? AND audit_id = ? AND markdown_object_key IS NOT NULL AND processing_status = 'NEEDS_REVIEW'").bind(c.req.param('docId'), audit.id).first();
+  const doc = await c.env.AUDITSHOCK_DB.prepare("SELECT id FROM documents WHERE id = ? AND audit_id = ? AND processing_status = 'NEEDS_REVIEW'").bind(c.req.param('docId'), audit.id).first();
   const vendor = await c.env.AUDITSHOCK_DB.prepare('SELECT id FROM vendors WHERE id = ? AND audit_id = ?').bind(body.vendor_id, audit.id).first();
   if (!doc || !vendor) return c.json({ error: 'Document and vendor must belong to this audit and be ready for review' }, 400);
   const coverageId = await hash(c.req.param('docId') + ':coverage');
@@ -320,7 +329,7 @@ protectedApi.post('/audits/:auditId/documents/:docId/confirm', async (c) => {
   z.object({ confirmed: z.literal(true) }).parse(await c.req.json());
   const coverage = await c.env.AUDITSHOCK_DB.prepare('SELECT id FROM coverage_records WHERE source_document_id = ? AND audit_id = ?').bind(c.req.param('docId'), audit.id).first();
   if (coverage) return c.json({ error: 'Confirm extracted coverage and vendor match instead' }, 400);
-  const result = await atomicMutation(c, [c.env.AUDITSHOCK_DB.prepare("UPDATE documents SET processing_status = 'PROCESSED', review_error = NULL WHERE id = ? AND audit_id = ? AND processing_status = 'NEEDS_REVIEW' AND markdown_object_key IS NOT NULL AND review_error IS NULL RETURNING id").bind(c.req.param('docId'), audit.id)]);
+  const result = await atomicMutation(c, [c.env.AUDITSHOCK_DB.prepare("UPDATE documents SET processing_status = 'PROCESSED', review_error = NULL WHERE id = ? AND audit_id = ? AND processing_status = 'NEEDS_REVIEW' AND review_error IS NULL RETURNING id").bind(c.req.param('docId'), audit.id)]);
   if (!result[1]?.results.length) return c.json({ error: 'Document is not ready for review' }, 400);
   return c.json({ success: true });
 });
@@ -351,7 +360,7 @@ protectedApi.delete('/audits/:auditId', async (c) => {
     statements.push(c.env.AUDITSHOCK_DB.prepare(`INSERT OR IGNORE INTO object_cleanup (object_key) VALUES ${keys.map(() => '(?)').join(',')}`).bind(...keys));
   }
   statements.push(c.env.AUDITSHOCK_DB.prepare('DELETE FROM audits WHERE id = ?').bind(auditId));
-  await atomicMutation(c, statements);
+  await atomicMutation(c, statements, { isDelete: true });
   // Object-store failure cannot leave a live audit referencing deleted originals.
   let pending = true;
   try { pending = (await drainObjectCleanup(c.env)) > 0; } catch { console.error('Object cleanup deferred'); }

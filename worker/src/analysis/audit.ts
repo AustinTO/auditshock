@@ -152,24 +152,36 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
   const pendingCoverage = candidates.some(c => c.review_status !== 'CONFIRMED' && c.review_status !== 'REJECTED');
   const reviewRequired = pending.length > 0 || pendingCoverage;
   const start = normalizeDate(audit.policy_period_start), end = normalizeDate(audit.policy_period_end);
+  const validPolicyPeriod = Boolean(start && end && start <= end);
   const assumptionsReady = Boolean(audit.assumptions_confirmed_at && audit.exposure_basis === 'FULL_VENDOR_PAYMENTS' && Number.isSafeInteger(audit.wc_rate_micros_per_100) && audit.wc_rate_micros_per_100 >= 0);
-  let needsInput = !payments.length || !start || !end || start > end || !assumptionsReady || reviewRequired;
+  let needsInput = !payments.length || !validPolicyPeriod || !assumptionsReady || reviewRequired;
   const statements = [];
   for (const vendor of vendors) {
     const ranges = coverage.filter(c => c.vendor_id === vendor.id && normalizeDate(c.effective_date) && normalizeDate(c.expiration_date) && c.effective_date <= c.expiration_date).map(c => ({start:c.effective_date,end:c.expiration_date}));
     const evaluated = payments.filter(p => p.vendor_id === vendor.id).map(payment => {
       const workStart = normalizeDate(payment.work_start_date), workEnd = normalizeDate(payment.work_end_date);
       if (!workStart || !workEnd || workStart > workEnd) { needsInput = true; return {amountCents:payment.amount_cents,coverageStatus:'WORK_DATE_UNKNOWN'}; }
-      if (start && end && (workEnd < start || workStart > end)) return {amountCents:payment.amount_cents,coverageStatus:'OUTSIDE_AUDIT_PERIOD',userExcluded:true};
-      if (!start || !end || start > end || workStart < start || workEnd > end) { needsInput = true; return {amountCents:payment.amount_cents,coverageStatus:'WORK_DATE_UNKNOWN'}; }
+      if (!validPolicyPeriod) { needsInput = true; return {amountCents:payment.amount_cents,coverageStatus:'WORK_DATE_UNKNOWN'}; }
+      if (workEnd < start! || workStart > end!) return {amountCents:payment.amount_cents,coverageStatus:'OUTSIDE_AUDIT_PERIOD',userExcluded:true};
+      if (workStart < start! || workEnd > end!) { needsInput = true; return {amountCents:payment.amount_cents,coverageStatus:'SPANS_POLICY_BOUNDARY'}; }
       return {amountCents:payment.amount_cents,coverageStatus:determineCoverageStatus({start:workStart,end:workEnd},ranges)};
     });
-    const estimate = Boolean(start && end && start <= end) && assumptionsReady && evaluated.every(p => p.coverageStatus !== 'WORK_DATE_UNKNOWN') && !reviewRequired ? calculatePotentialExposure(evaluated,{basis:'FULL_VENDOR_PAYMENTS',wcRateMicrosPer100:audit.wc_rate_micros_per_100}) : null;
-    const status = evaluated.length > 0 && evaluated.every(p => p.coverageStatus === 'OUTSIDE_AUDIT_PERIOD') ? 'OUTSIDE_AUDIT_PERIOD' : evaluated.some(p => p.coverageStatus === 'WORK_DATE_UNKNOWN') ? 'WORK_DATE_UNKNOWN' : evaluated.every(p => p.coverageStatus === 'DOCUMENTED_FOR_PERIOD' || p.coverageStatus === 'OUTSIDE_AUDIT_PERIOD') ? 'DOCUMENTED_FOR_PERIOD' : ranges.length ? 'DOCUMENTATION_GAP' : 'NO_MATCHING_COI';
+    const allDatesResolved = evaluated.every(p => p.coverageStatus !== 'WORK_DATE_UNKNOWN' && p.coverageStatus !== 'SPANS_POLICY_BOUNDARY');
+    const estimate = validPolicyPeriod && assumptionsReady && allDatesResolved && !reviewRequired ? calculatePotentialExposure(evaluated,{basis:'FULL_VENDOR_PAYMENTS',wcRateMicrosPer100:audit.wc_rate_micros_per_100}) : null;
+    const status = evaluated.length > 0 && evaluated.every(p => p.coverageStatus === 'OUTSIDE_AUDIT_PERIOD')
+      ? 'OUTSIDE_AUDIT_PERIOD'
+      : evaluated.some(p => p.coverageStatus === 'SPANS_POLICY_BOUNDARY')
+      ? 'SPANS_POLICY_BOUNDARY'
+      : evaluated.some(p => p.coverageStatus === 'WORK_DATE_UNKNOWN')
+      ? 'WORK_DATE_UNKNOWN'
+      : evaluated.every(p => p.coverageStatus === 'DOCUMENTED_FOR_PERIOD' || p.coverageStatus === 'OUTSIDE_AUDIT_PERIOD')
+      ? 'DOCUMENTED_FOR_PERIOD'
+      : ranges.length ? 'DOCUMENTATION_GAP' : 'NO_MATCHING_COI';
     statements.push(env.AUDITSHOCK_DB.prepare(`INSERT INTO findings (id,audit_id,vendor_id,kind,severity,amount_cents,data_json) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM audits WHERE id = ? AND (? IS NULL OR (workflow_id = ? AND status = 'PROCESSING'))) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,severity=excluded.severity,amount_cents=excluded.amount_cents,data_json=excluded.data_json`).bind(await id(`${auditId}:finding:${vendor.id}`),auditId,vendor.id,status,(status === 'DOCUMENTED_FOR_PERIOD' || status === 'OUTSIDE_AUDIT_PERIOD') ? 'INFO' : 'WARNING',estimate?.totalExposureCents ?? null,JSON.stringify({payments:evaluated,estimate,assumptionsConfirmed:assumptionsReady,reviewRequired}),auditId,runId ?? null,runId ?? null));
   }
   const status = needsInput ? 'NEEDS_INPUT' : 'COMPLETE';
-  statements.push(env.AUDITSHOCK_DB.prepare(`UPDATE audits SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND (? IS NULL OR (workflow_id = ? AND status = 'PROCESSING'))`).bind(status,auditId,runId ?? null,runId ?? null));
+  const inputsVersion = Number(audit.inputs_version ?? 1);
+  statements.push(env.AUDITSHOCK_DB.prepare(`UPDATE audits SET status = ?, findings_inputs_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND (? IS NULL OR (workflow_id = ? AND status = 'PROCESSING'))`).bind(status,inputsVersion,auditId,runId ?? null,runId ?? null));
   await assertWorkflowCurrent(env, auditId, runId);
   for (let offset = 0; offset < statements.length; offset += 100) {
     await assertWorkflowCurrent(env, auditId, runId);

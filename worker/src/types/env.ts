@@ -13,6 +13,7 @@ export type Bindings = {
 
 export type Variables = {
   userId: string;
-  mutationId?: string;
   mutationAuditId?: string;
+  mutationExpectedVersion?: number;
+  mutationEnforceVersion?: boolean;
 };
