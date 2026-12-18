@@ -6,6 +6,16 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    proxy: {
+      '/v1': {
+        target: process.env.AUDITSHOCK_DEV_API_ORIGIN || 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
+      '/health': {
+        target: process.env.AUDITSHOCK_DEV_API_ORIGIN || 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
+    },
   },
   build: {
     outDir: 'dist',

@@ -1,6 +1,7 @@
+// Same-origin `/v1` when served directly by the Cloudflare Worker (Workers Static Assets).
+// Override VITE_AUDITSHOCK_API_URL only if pointing at a remote API origin.
 const API_BASE =
-  (import.meta.env.VITE_AUDITSHOCK_API_URL as string | undefined)?.replace(/\/+$/, '') ||
-  'https://auditshock-api.austintaylorodell.workers.dev/v1';
+  (import.meta.env.VITE_AUDITSHOCK_API_URL as string | undefined)?.replace(/\/+$/, '') || '/v1';
 
 const TOKEN_STORAGE_KEY = 'auditshock_session_token';
 

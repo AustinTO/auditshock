@@ -12,9 +12,9 @@ export interface FunnelContext {
 
 const VALID_STATE_CODES = new Set(FALLBACK_US_JURISDICTIONS.map((j) => j.code));
 
+// Same-origin `/v1` when served directly by the Cloudflare Worker (Workers Static Assets).
 const API_BASE =
-  (import.meta.env.VITE_AUDITSHOCK_API_URL as string | undefined)?.replace(/\/+$/, '') ||
-  'https://auditshock-api.austintaylorodell.workers.dev/v1';
+  (import.meta.env.VITE_AUDITSHOCK_API_URL as string | undefined)?.replace(/\/+$/, '') || '/v1';
 
 const FUNNEL_STORAGE_KEY = 'auditshock_funnel_context';
 

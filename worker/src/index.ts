@@ -29,6 +29,14 @@ app.use('/v1/*', async (c, next) => {
 });
 app.route('/v1', api);
 
+// Serve SPA & static funnel assets via Workers Static Assets when invoked for non-API paths.
+app.all('*', async (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.notFound();
+});
+
 export { AuditWorkflow } from './workflow';
 
 export default {
