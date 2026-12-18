@@ -29,50 +29,9 @@ export const CLEF_PACKS = {
       }
     }
   },
-  COI_INTERPRETATION: {
-    version: '1.0',
-    model: '@cf/cloudflare/clef',
-    questions: {
-      is_insurance_certificate: {
-        type: 'noul',
-        instructions: 'Does this document appear to be an insurance certificate or equivalent evidence-of-insurance document?'
-      },
-      wc_section_present: {
-        type: 'noul',
-        instructions: 'Does the document contain an identifiable Workers Compensation / Employers Liability coverage section or equivalent?'
-      },
-      wc_coverage_indicated: {
-        type: 'noul',
-        instructions: 'Based only on explicit markings and text in the document, does it indicate Workers Compensation coverage is included? Do not infer coverage from other policy types.'
-      },
-      named_insured_clear: {
-        type: 'noul',
-        instructions: 'Is the named insured identity clear enough to use for entity matching?'
-      },
-      coverage_dates_clear: {
-        type: 'noul',
-        instructions: 'Are effective and expiration dates for the relevant Workers Compensation coverage explicit and sufficiently legible?'
-      },
-      coi_quality: {
-        type: 'score',
-        instructions: 'Rate how safely the document can be used as evidence for extracting the named insured, Workers Compensation indication, and dates.',
-        criteria: [
-          'Unreadable or missing essential information',
-          'Major ambiguity',
-          'Usable but requires human review',
-          'Clear with minor uncertainty',
-          'Very clear and internally consistent'
-        ]
-      },
-      manual_review_required: {
-        type: 'noul',
-        instructions: 'Should a human review this document before AuditShock treats its extracted Workers Compensation facts as reliable?'
-      }
-    }
-  },
   VENDOR_MATCH: {
     version: '1.0',
-    model: '@cf/cloudflare/clef-flash', // Fallback to Flash for MVP cost
+    model: '@cf/cloudflare/clef-flash',
     questions: {
       same_business: {
         type: 'noul',
@@ -100,27 +59,6 @@ export const CLEF_PACKS = {
           conflicting: 'The records contain conflicting identity information.',
           insufficient: 'There is not enough information to decide.'
         }
-      }
-    }
-  },
-  DOCUMENTATION_RISK: {
-    version: '1.0',
-    model: '@cf/cloudflare/clef',
-    questions: {
-      human_review_required: {
-        type: 'noul',
-        instructions: 'Given these structured records, is there material ambiguity in the documentation such that a human should review this vendor before AuditShock displays the result as high-confidence?'
-      },
-      documentation_quality: {
-        type: 'score',
-        instructions: 'Rate the documentary support for this vendor during the relevant audit period. This is a document-quality assessment, not a legal coverage determination.',
-        criteria: [
-          'No useful documentation',
-          'Major documentation gaps',
-          'Partial documentation',
-          'Strong documentation with minor gaps',
-          'Strong documentation across the relevant period'
-        ]
       }
     }
   }

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
 import { askClef } from '../src/ai/clef';
-import { runStructuredExtraction, saveExtractedFacts } from '../src/ai/extraction';
+import { runStructuredExtraction } from '../src/ai/extraction';
 function setup(answers: unknown) {
  const run = vi.fn(); const bind = vi.fn().mockReturnValue({ run });
  const ai = vi.fn().mockResolvedValue({ answers });
@@ -48,8 +48,5 @@ describe('AI contracts', () => {
   await expect(runStructuredExtraction({ AI: { run } } as any, 'Example', z.object({ name: field }))).rejects.toThrow('supporting source excerpt');
   run.mockResolvedValue({ response: JSON.stringify({ name: { value: 'Example', source_excerpt: 'Example' } }) });
   await expect(runStructuredExtraction({ AI: { run } } as any, 'Example', z.object({ name: field }))).resolves.toMatchObject({ name: { value: 'Example' } });
- });
- it('does not fabricate confidence' , async () => {
-  const {env,bind}=setup({}); await saveExtractedFacts(env,'doc','COI',{}); expect(bind.mock.calls[0]!.at(-1)).toBeNull();
  });
 });

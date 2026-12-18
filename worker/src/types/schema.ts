@@ -11,5 +11,3 @@ export const updateAuditSchema = z.object({
   wc_rate_micros_per_100: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   assumptions_confirmed: z.boolean().optional()
 }).refine(v => !v.policy_period_start || !v.policy_period_end || v.policy_period_start <= v.policy_period_end, 'Policy dates are reversed');
-export const updateVendorSchema = z.object({ canonical_name: z.string().trim().min(1).max(200).optional(), exclude: z.boolean().optional() });
-export const confirmMatchSchema = z.object({ coverage_record_id: z.string().uuid() });

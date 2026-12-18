@@ -1,6 +1,5 @@
 import { Bindings } from '../types/env';
 import { z } from 'zod';
-import { v4 as uuidv4 } from 'uuid';
 
 const SYSTEM_INSTRUCTION = `
 Extract only values explicitly supported by the supplied document. Never infer a missing value. Return null when the value is absent, unreadable, or ambiguous. Preserve a short source excerpt supporting each important extracted field.
@@ -101,24 +100,4 @@ Please provide only a JSON response matching this schema.
   };
   verifyEvidence(parsed);
   return parsed;
-}
-
-export async function saveExtractedFacts(
-  env: Bindings,
-  documentId: string,
-  factType: string,
-  extractionResult: any
-) {
-  const id = uuidv4();
-  await env.AUDITSHOCK_DB.prepare(
-    `INSERT INTO document_facts (id, document_id, fact_type, value_json, extractor, confidence)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(
-    id,
-    documentId,
-    factType,
-    JSON.stringify(extractionResult),
-    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    null // Aggregate confidence has not been independently established
-  ).run();
 }
