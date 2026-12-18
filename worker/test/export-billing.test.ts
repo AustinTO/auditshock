@@ -57,9 +57,9 @@ describe('Sprint 3: Reproducible Evidence Packet Export & Stripe Webhook Securit
     const zip1 = await buildEvidencePacketZip(params);
     const zip2 = await buildEvidencePacketZip(params);
 
-    // Byte-for-byte reproducible for identical inputs
+    // Byte-for-byte reproducible for identical inputs (without Node-only Buffer global)
     expect(zip1.byteLength).toBeGreaterThan(500);
-    expect(Buffer.from(zip1).equals(Buffer.from(zip2))).toBe(true);
+    expect(zip1).toEqual(zip2);
 
     // Verify ZIP signature and embedded file entries
     expect(zip1[0]).toBe(0x50);

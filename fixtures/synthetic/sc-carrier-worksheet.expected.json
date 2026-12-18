@@ -1,0 +1,25 @@
+{
+  "expected_qb_ledger": {
+    "parsed_count": 4,
+    "skipped_count": 1,
+    "rejected_count": 0,
+    "total_cents": 1800000,
+    "unique_vendor_count": 3
+  },
+  "expected_reconstruction": {
+    "carrier_billed_exposure_cents": 2000000,
+    "carrier_billed_premium_cents": 210000,
+    "reconstructed_carrier_manual_premium_cents": 210000,
+    "reconstructed_carrier_final_premium_cents": 239450,
+    "reconstructed_ledger_uncovered_exposure_cents": 800000,
+    "reconstructed_ledger_manual_premium_cents": 88000,
+    "reconstructed_ledger_final_premium_cents": 111960
+  },
+  "expected_finding_categories": [
+    "DUPLICATE_CARRIER_CHARGE",
+    "RATE_MISMATCH",
+    "OUT_OF_PERIOD_CHARGE",
+    "MISSING_COI",
+    "SPANS_POLICY_BOUNDARY"
+  ]
+}

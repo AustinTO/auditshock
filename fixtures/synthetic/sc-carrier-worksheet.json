@@ -1,0 +1,118 @@
+{
+  "fixture_id": "sc-synthetic-carrier-worksheet-2025",
+  "description": "Synthetic South Carolina multi-trade carrier audit worksheet testing EMR, schedule credit, expense constant, duplicate line, rate mismatch, out-of-period charge, and boundary-spanning work.",
+  "audit": {
+    "id": "golden-sc-2025",
+    "jurisdiction": "SC",
+    "policy_period_start": "2025-01-01",
+    "policy_period_end": "2025-12-31",
+    "exposure_basis": "FULL_VENDOR_PAYMENTS",
+    "wc_rate_micros_per_100": 5000000,
+    "assumptions_confirmed_at": "2026-01-15T00:00:00Z"
+  },
+  "vendors": [
+    { "id": "v-roof", "canonical_name": "Smith Roofing LLC", "normalized_name": "smith roofing" },
+    { "id": "v-elec", "canonical_name": "Upstate Electrical Services Inc", "normalized_name": "upstate electrical services" },
+    { "id": "v-drywall", "canonical_name": "Piedmont Drywall Co", "normalized_name": "piedmont drywall" }
+  ],
+  "payments": [
+    {
+      "id": "p-roof-1",
+      "vendor_id": "v-roof",
+      "source_document_id": "doc-qb",
+      "amount_cents": 845000,
+      "payment_date": "2025-03-14",
+      "work_start_date": "2025-03-01",
+      "work_end_date": "2025-03-12",
+      "vendor_class_code": "5551"
+    },
+    {
+      "id": "p-roof-2",
+      "vendor_id": "v-roof",
+      "source_document_id": "doc-qb",
+      "amount_cents": -45000,
+      "payment_date": "2025-03-28",
+      "work_start_date": "2025-03-01",
+      "work_end_date": "2025-03-12",
+      "vendor_class_code": "5551"
+    },
+    {
+      "id": "p-elec-1",
+      "vendor_id": "v-elec",
+      "source_document_id": "doc-qb",
+      "amount_cents": 620000,
+      "payment_date": "2025-06-10",
+      "work_start_date": "2025-06-01",
+      "work_end_date": "2025-06-08",
+      "vendor_class_code": "5190"
+    },
+    {
+      "id": "p-drywall-1",
+      "vendor_id": "v-drywall",
+      "source_document_id": "doc-qb",
+      "amount_cents": 380000,
+      "payment_date": "2025-12-20",
+      "work_start_date": "2025-12-18",
+      "work_end_date": "2026-01-09",
+      "vendor_class_code": "5445"
+    }
+  ],
+  "confirmedCoverages": [
+    {
+      "vendor_id": "v-elec",
+      "source_document_id": "doc-coi-elec",
+      "source_page_number": 1,
+      "effective_date": "2025-01-01",
+      "expiration_date": "2026-01-01"
+    }
+  ],
+  "pendingMatches": [],
+  "classRates": [
+    { "class_code": "5551", "description": "Roofing", "rate_micros_per_100": 11000000, "confirmed_by_user": 1 },
+    { "class_code": "5190", "description": "Electrical", "rate_micros_per_100": 3500000, "confirmed_by_user": 1 },
+    { "class_code": "5445", "description": "Wallboard Installation", "rate_micros_per_100": 6000000, "confirmed_by_user": 1 }
+  ],
+  "modifiers": [
+    { "modifierType": "EMR", "label": "Experience Mod 1.10", "factorMicros": 1100000, "applyOrder": 1 },
+    { "modifierType": "SCHEDULE_CREDIT", "label": "5% Schedule Credit", "factorMicros": 950000, "applyOrder": 2 },
+    { "modifierType": "EXPENSE_CONSTANT", "label": "Expense Constant", "flatCents": 20000, "applyOrder": 3 }
+  ],
+  "carrierLines": [
+    {
+      "id": "ws-1",
+      "vendor_id": "v-roof",
+      "raw_label": "Smith Roofing LLC",
+      "class_code": "5551",
+      "work_start_date": "2025-03-01",
+      "work_end_date": "2025-03-12",
+      "billed_exposure_cents": 800000,
+      "billed_rate_micros_per_100": 13500000,
+      "billed_premium_cents": 108000,
+      "review_status": "CONFIRMED"
+    },
+    {
+      "id": "ws-2",
+      "vendor_id": "v-roof",
+      "raw_label": "Smith Roofing LLC",
+      "class_code": "5551",
+      "work_start_date": "2025-03-01",
+      "work_end_date": "2025-03-12",
+      "billed_exposure_cents": 800000,
+      "billed_rate_micros_per_100": 11000000,
+      "billed_premium_cents": 88000,
+      "review_status": "CONFIRMED"
+    },
+    {
+      "id": "ws-3",
+      "vendor_id": "v-elec",
+      "raw_label": "Upstate Electrical Services (2024 Carryover)",
+      "class_code": "5190",
+      "work_start_date": "2024-11-15",
+      "work_end_date": "2024-11-30",
+      "billed_exposure_cents": 400000,
+      "billed_rate_micros_per_100": 3500000,
+      "billed_premium_cents": 14000,
+      "review_status": "CONFIRMED"
+    }
+  ]
+}
