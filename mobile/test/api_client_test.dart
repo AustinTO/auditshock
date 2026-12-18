@@ -16,7 +16,13 @@ class RecordingAdapter implements HttpClientAdapter {
   ) async {
     request = options;
     return ResponseBody.fromString(
-      jsonEncode({'auditId': 'audit-1', 'docId': 'doc-1'}),
+      jsonEncode({
+        'auditId': 'audit-1',
+        'docId': 'doc-1',
+        'updated_count': 3,
+        'pages': [],
+        'tier': 'FREE_SCAN',
+      }),
       statusCode,
       headers: {
         Headers.contentTypeHeader: [Headers.jsonContentType],
@@ -146,6 +152,21 @@ void main() {
       expect(adapter.request!.method, 'POST');
       expect(adapter.request!.path, '/audits/audit-1/documents/doc-1/coverage');
       expect(adapter.request!.data, values);
+    },
+  );
+  test(
+    'Bulk work-date confirmation posts to /payments/bulk-work-dates',
+    () async {
+      final adapter = RecordingAdapter();
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1'))
+        ..httpClientAdapter = adapter;
+      final count = await ApiClient(dio: dio).bulkConfirmWorkDates('audit-1', {
+        'vendor_id': 'vendor-1',
+        'use_payment_date_as_work_date': true,
+      });
+      expect(count, 3);
+      expect(adapter.request!.method, 'POST');
+      expect(adapter.request!.path, '/audits/audit-1/payments/bulk-work-dates');
     },
   );
 }

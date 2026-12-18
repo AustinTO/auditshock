@@ -7,7 +7,7 @@ const userId=randomUUID(),sessionId=randomUUID(),token='ashk_'+randomBytes(32).t
 const tokenHash=createHash('sha256').update(token).digest('hex');
 const sql=value=>"'"+String(value).replaceAll("'","''")+"'";
 const runSql=command=>JSON.parse(execFileSync('./node_modules/.bin/wrangler',['d1','execute','AUDITSHOCK_DB','--remote','--command',command,'--json'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,WRANGLER_LOG_PATH:'/tmp/auditshock-wrangler-logs',WRANGLER_SEND_METRICS:'false'}}));
-const base='https://auditshock-api.austintaylorodell.workers.dev';
+const base=(process.env.AUDITSHOCK_API_ORIGIN||'https://auditshock.app.puphr.com').replace(/\/+$/,'');
 let auditId;
 const call=async(path,body,method='POST')=>{
  const multipart=body instanceof FormData;

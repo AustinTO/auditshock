@@ -44,7 +44,7 @@ export function parseCsvLedger(
   });
 }
 
-function parseCsvRecords(content: string): string[][] {
+export function parseCsvRecords(content: string): string[][] {
   const records: string[][] = [];
   let record: string[] = [];
   let field = '';

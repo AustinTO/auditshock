@@ -22,7 +22,17 @@ class _UploadScreenState extends ConsumerState<UploadScreen> {
     try {
       final files = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['pdf', 'csv', 'png', 'jpg', 'jpeg', 'txt', 'md'],
+        allowedExtensions: [
+          'pdf',
+          'csv',
+          'xlsx',
+          'png',
+          'jpg',
+          'jpeg',
+          'webp',
+          'txt',
+          'md',
+        ],
       );
       if (!mounted || files.isEmpty) return;
       final api = ref.read(apiClientProvider);
@@ -141,7 +151,7 @@ class _UploadScreenState extends ConsumerState<UploadScreen> {
                                   ),
                                   const SizedBox(height: 8),
                                   const Text(
-                                    'Select Policies, COIs, and Vendor Ledgers.',
+                                    'Select Policies, COIs, Carrier Bills, and CSV/XLSX Ledgers.',
                                     style: TextStyle(
                                       color: AuditShockTheme.textMuted,
                                     ),

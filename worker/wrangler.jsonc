@@ -5,6 +5,21 @@
   "observability": {
     "enabled": true
   },
+  // Keep workers.dev active during transition so existing installed mobile APKs keep working.
+  "workers_dev": true,
+  // Custom Worker domain until auditshock.app is purchased (swap pattern & WEB_APP_ORIGIN to auditshock.app on cutover).
+  "routes": [
+    {
+      "pattern": "auditshock.app.puphr.com",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v1/*", "/health"]
+  },
   "ai": {
     "binding": "AI",
     "remote": true
@@ -35,7 +50,8 @@
     }
   ],
   "vars": {
-    "EMAIL_FROM": "AuditShock <noreply@auth.trusthentic.com>"
+    "EMAIL_FROM": "AuditShock <noreply@auth.trusthentic.com>",
+    "WEB_APP_ORIGIN": "https://auditshock.app.puphr.com"
   },
   "triggers": {
     "crons": [

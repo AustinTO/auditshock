@@ -6,6 +6,9 @@ worker/.wrangler/
 worker/.dev.vars*
 worker/.env*
 !worker/.env.example
+web/dist/
+web/.env*
+!web/.env.example
 **/build/
 **/.dart_tool/
 **/.gradle/

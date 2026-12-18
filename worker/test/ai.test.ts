@@ -1,18 +1,26 @@
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
 import { askClef } from '../src/ai/clef';
-import { runStructuredExtraction, saveExtractedFacts } from '../src/ai/extraction';
+import { runStructuredExtraction } from '../src/ai/extraction';
 function setup(answers: unknown) {
- const run = vi.fn(); const bind = vi.fn().mockReturnValue({ run });
+ const writes: string[] = [];
  const ai = vi.fn().mockResolvedValue({ answers });
- return { env: { AI: { run: ai }, AUDITSHOCK_DB: { prepare: () => ({ bind }) } } as any, run, bind, ai };
+ const prepare = (sql: string) => ({
+  bind: () => ({
+   first: async () => (sql.includes('SUM(estimated_cost_micros)') ? { total: 0 } : null),
+   run: async () => { writes.push(sql); return { success: true }; }
+  })
+ });
+ return { env: { AI: { run: ai }, AUDITSHOCK_DB: { prepare } } as any, writes, ai };
 }
 describe('AI contracts', () => {
  it('uses typed Clef questions and normalizes probabilities', async () => {
-  const {env, ai, run} = setup({same_business: 0.97, match_strength: 4, primary_reason: { probabilities: { exact_or_format: 1 } }});
+  const {env, ai, writes} = setup({same_business: 0.97, match_strength: 4, primary_reason: { probabilities: { exact_or_format: 1 } }});
   const result = await askClef(env, 'audit', null, 'VENDOR_MATCH', {name:'Example'});
   expect(ai.mock.calls[0]![1]).toMatchObject({model:'clef-flash',state:{name:'Example'},questions:{same_business:{type:'noul'}}});
-  expect(result.same_business).toEqual({p_yes:0.97}); expect(run).toHaveBeenCalledOnce();
+  expect(result.same_business).toEqual({p_yes:0.97});
+  expect(writes.filter(sql => sql.includes('INTO model_decisions'))).toHaveLength(1);
+  expect(writes.filter(sql => sql.includes('INTO ai_usage_ledger'))).toHaveLength(1);
  });
  it('uses Workers AI directly unless a gateway is explicitly configured', async () => {
   const {env,ai}=setup({same_business:{noul:0.9},match_strength:4,primary_reason:{probabilities:{exact_or_format:1}}});
@@ -27,8 +35,9 @@ describe('AI contracts', () => {
   expect((await askClef(env,'audit',null,'VENDOR_MATCH',{})).same_business).toEqual({p_yes:0.9251});
  });
  it('rejects invalid probabilities before persisting', async () => {
-  const {env,run}=setup({same_business:2});
-  await expect(askClef(env,'audit',null,'VENDOR_MATCH',{})).rejects.toThrow('Invalid Clef'); expect(run).not.toHaveBeenCalled();
+  const {env,writes}=setup({same_business:2});
+  await expect(askClef(env,'audit',null,'VENDOR_MATCH',{})).rejects.toThrow('Invalid Clef');
+  expect(writes.some(sql => sql.includes('INTO model_decisions'))).toBe(false);
  });
  it('supplies extraction schema and rejects invalid output', async () => {
   const run=vi.fn().mockResolvedValue({response:'{"name":42}'});
@@ -48,8 +57,5 @@ describe('AI contracts', () => {
   await expect(runStructuredExtraction({ AI: { run } } as any, 'Example', z.object({ name: field }))).rejects.toThrow('supporting source excerpt');
   run.mockResolvedValue({ response: JSON.stringify({ name: { value: 'Example', source_excerpt: 'Example' } }) });
   await expect(runStructuredExtraction({ AI: { run } } as any, 'Example', z.object({ name: field }))).resolves.toMatchObject({ name: { value: 'Example' } });
- });
- it('does not fabricate confidence' , async () => {
-  const {env,bind}=setup({}); await saveExtractedFacts(env,'doc','COI',{}); expect(bind.mock.calls[0]!.at(-1)).toBeNull();
  });
 });

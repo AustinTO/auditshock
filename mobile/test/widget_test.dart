@@ -121,6 +121,61 @@ void main() {
       findsOneWidget,
     );
   });
+  testWidgets('Payment cards and findings show readable labels instead of hashes or raw JSON', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dashboardFutureProvider('a').overrideWith(
+            (ref) async => {
+              'audit': {'status': 'COMPLETE'},
+              'findings_stale': true,
+              'vendors': [
+                {'id': 'v1', 'canonical_name': 'Smith Roofing LLC'},
+              ],
+              'findings': [
+                {
+                  'kind': 'SPANS_POLICY_BOUNDARY',
+                  'vendor_id': 'v1',
+                  'data_json':
+                      '{"estimate":null,"preliminaryEstimate":{"totalExposureCents":150000,"estimatedPremiumImpactCents":7500},"payments":[{"amountCents":150000,"coverageStatus":"SPANS_POLICY_BOUNDARY"}]}',
+                },
+              ],
+              'payments': [
+                {
+                  'id': 'deadbeef0123456789abcdef',
+                  'vendor_id': 'v1',
+                  'source_vendor_name': 'Smith Roofing LLC',
+                  'amount_cents': 150000,
+                  'payment_date': '2026-06-01',
+                  'memo': 'Inv 101',
+                },
+              ],
+            },
+          ),
+        ],
+        child: const MaterialApp(home: DashboardScreen(auditId: 'a')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Inputs changed since last analysis'), findsOneWidget);
+    expect(find.textContaining('deadbeef0123456789abcdef'), findsNothing);
+    expect(find.textContaining('{"amountCents"'), findsNothing);
+    expect(
+      find.textContaining('Spans policy boundary (needs allocation)'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Preliminary (unverified proxy): \$1500.00 exposure'),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(
+      find.text('Smith Roofing LLC • \$1500.00'),
+      300,
+    );
+    expect(find.text('Smith Roofing LLC • \$1500.00'), findsOneWidget);
+  });
   testWidgets('Home retains existing audits and offers sign out', (
     tester,
   ) async {

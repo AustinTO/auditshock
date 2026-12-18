@@ -34,6 +34,47 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     for (final key in keys) key: row[key]?.toString() ?? '',
   };
 
+  String _formatCents(num? cents) {
+    if (cents == null) return 'Amount unavailable';
+    final negative = cents < 0;
+    final absDollars = (cents.abs() / 100).toStringAsFixed(2);
+    return '${negative ? '-' : ''}\$$absDollars';
+  }
+
+  String _humanizeStatus(String raw) {
+    switch (raw) {
+      case 'DOCUMENTED_FOR_PERIOD':
+        return 'Documented for period';
+      case 'PARTIALLY_DOCUMENTED':
+        return 'Partially documented';
+      case 'NO_MATCHING_COI':
+        return 'No matching COI';
+      case 'DOCUMENT_DATES_DO_NOT_COVER_PERIOD':
+        return 'COI dates do not cover work';
+      case 'OUTSIDE_AUDIT_PERIOD':
+        return 'Outside policy period';
+      case 'SPANS_POLICY_BOUNDARY':
+        return 'Spans policy boundary (needs allocation)';
+      case 'WORK_DATE_UNKNOWN':
+        return 'Work dates needed';
+      default:
+        return raw.replaceAll('_', ' ').toLowerCase();
+    }
+  }
+
+  String _summarizePaymentBreakdown(List<dynamic> paymentRows) {
+    final counts = <String, int>{};
+    for (final entry in paymentRows) {
+      if (entry is Map) {
+        final status = (entry['coverageStatus'] ?? 'UNKNOWN').toString();
+        counts[status] = (counts[status] ?? 0) + 1;
+      }
+    }
+    return counts.entries
+        .map((e) => '${e.value} ${_humanizeStatus(e.key)}')
+        .join(' • ');
+  }
+
   Future<void> review(
     BuildContext context,
     String title,
@@ -105,7 +146,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           final payments = data['payments'] as List? ?? [];
           final coverages = data['coverages'] as List? ?? [];
           final documents = data['documents'] as List? ?? [];
+          final findingsStale = data['findings_stale'] == true;
           final status = audit['status'];
+          final vendorNames = <String, String>{
+            for (final vendor in vendors)
+              if (vendor is Map && vendor['id'] != null)
+                vendor['id'].toString():
+                    (vendor['canonical_name'] ??
+                            vendor['normalized_name'] ??
+                            'Unknown vendor')
+                        .toString(),
+          };
           if (status == 'PROCESSING') {
             return const Center(
               child: Column(
@@ -132,6 +183,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
+              if (findingsStale && findings.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Card(
+                  child: ListTile(
+                    leading: Icon(Icons.update),
+                    title: Text('Inputs changed since last analysis'),
+                    subtitle: Text(
+                      'Run analysis again to refresh findings with your latest edits.',
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               const Text(
                 'Confirm the policy period and premium assumptions, review work dates and original coverage documents, then run analysis again. Estimates describe potential exposure under those assumptions and require professional review.',
@@ -208,6 +271,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 final estimate = details['estimate'] as Map?;
                 final premium =
                     estimate?['estimatedPremiumImpactCents'] as num?;
+                final preliminary = details['preliminaryEstimate'] as Map?;
+                final prelimExposure =
+                    preliminary?['totalExposureCents'] as num?;
+                final prelimPremium =
+                    preliminary?['estimatedPremiumImpactCents'] as num?;
+                final findingPayments = details['payments'] as List?;
+                final vendorLabel =
+                    vendorNames[finding['vendor_id']?.toString()] ??
+                    finding['vendor_id']?.toString() ??
+                    'Unknown vendor';
                 return Card(
                   child: ListTile(
                     title: Text(
@@ -217,15 +290,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     ),
                     subtitle: Text(
                       [
-                        'Vendor: ${vendors.where((v) => v['id'] == finding['vendor_id']).map((v) => v['canonical_name'] ?? v['normalized_name']).firstOrNull ?? finding['vendor_id']}',
+                        'Vendor: $vendorLabel',
                         if (premium != null)
-                          'Estimated premium impact: \$${(premium / 100).toStringAsFixed(2)}'
-                        else
+                          'Estimated premium impact: ${_formatCents(premium)}'
+                        else ...[
                           'Premium impact is unavailable until a rate and exposure assumptions are confirmed.',
+                          if (prelimExposure != null)
+                            'Preliminary (unverified proxy): ${_formatCents(prelimExposure)} exposure${prelimPremium != null ? ' • ${_formatCents(prelimPremium)} est. premium' : ''}',
+                        ],
                         if (details['reviewRequired'] == true)
                           'Original documents require human review.',
-                        if (details['payments'] != null)
-                          'Payment coverage: ${jsonEncode(details['payments'])}',
+                        if (findingPayments != null &&
+                            findingPayments.isNotEmpty)
+                          'Payments (${findingPayments.length}): ${_summarizePaymentBreakdown(findingPayments)}',
                       ].join('\n'),
                     ),
                   ),
@@ -240,12 +317,26 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 'Payment work dates',
                 style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
               ),
-              ...payments.map(
-                (payment) => Card(
+              ...payments.map((payment) {
+                final vendorLabel =
+                    vendorNames[payment['vendor_id']?.toString()] ??
+                    payment['source_vendor_name']?.toString() ??
+                    'Vendor payment';
+                final amountLabel = _formatCents(
+                  payment['amount_cents'] as num?,
+                );
+                final paidDate = payment['payment_date']?.toString();
+                final memo = payment['memo']?.toString();
+                return Card(
                   child: ListTile(
-                    title: Text('Payment ${payment['id']}'),
+                    title: Text('$vendorLabel • $amountLabel'),
                     subtitle: Text(
-                      '${payment['work_start_date'] ?? 'Start missing'} – ${payment['work_end_date'] ?? 'End missing'}',
+                      [
+                        'Work: ${payment['work_start_date'] ?? 'Start missing'} – ${payment['work_end_date'] ?? 'End missing'}',
+                        if (paidDate != null && paidDate.isNotEmpty)
+                          'Paid: $paidDate',
+                        if (memo != null && memo.isNotEmpty) memo,
+                      ].join(' • '),
                     ),
                     trailing: const Icon(Icons.edit),
                     onTap: () => review(
@@ -261,8 +352,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           api.reviewPayment(auditId, payment['id'], fields),
                     ),
                   ),
-                ),
-              ),
+                );
+              }),
               const SizedBox(height: 24),
               const Text(
                 'Coverage review',
@@ -297,16 +388,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         'wc_coverage_indicated':
                             checks['Workers’ compensation coverage indicated'],
                       }),
-                      choices: {
-                        'vendor_id': {
-                          for (final vendor in vendors)
-                            vendor['id'].toString():
-                                (vendor['canonical_name'] ??
-                                        vendor['normalized_name'] ??
-                                        'Unknown vendor')
-                                    .toString(),
-                        },
-                      },
+                      choices: {'vendor_id': vendorNames},
                       checks: {
                         'Workers’ compensation section present':
                             coverage['wc_section_present'] == 1,
@@ -418,16 +500,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                     checks['Workers’ compensation coverage indicated'],
                               },
                             ),
-                            choices: {
-                              'vendor_id': {
-                                for (final vendor in vendors)
-                                  vendor['id'].toString():
-                                      (vendor['canonical_name'] ??
-                                              vendor['normalized_name'] ??
-                                              'Unknown vendor')
-                                          .toString(),
-                              },
-                            },
+                            choices: {'vendor_id': vendorNames},
                             checks: const {
                               'Workers’ compensation section present': false,
                               'Workers’ compensation coverage indicated': false,
