@@ -9,13 +9,29 @@ import { normalizeName } from '../matching/normalize-name';
 import { buildMergeVendorStatements, buildSplitVendorAliasStatements } from '../matching/aliases';
 import { previewLedgerImport } from '../parsers/ledger';
 import { importLedgerDocument } from '../analysis/audit';
+import {
+  buildForensicReport,
+  evaluateRecoveryScenario,
+  type ForensicAuditInput,
+} from '../analysis/forensics';
+import { buildEvidencePacketZip, type ExportDocumentArtifact } from '../export/packet';
+import {
+  createAuditRescueCheckoutSession,
+  getAuditEntitlement,
+  grantAuditRescueEntitlement,
+  verifyStripeWebhookSignature,
+} from '../billing/stripe';
 import { drainObjectCleanup } from '../storage/cleanup';
 import {
   bulkWorkDatesSchema,
+  checkoutSchema,
   createAuditSchema,
   importCommitSchema,
   ledgerMappingSchema,
   mergeVendorsSchema,
+  putRatesSchema,
+  putWorksheetLinesSchema,
+  scenarioEvaluateSchema,
   splitVendorAliasSchema,
   updateAuditSchema,
 } from '../types/schema';
@@ -36,10 +52,69 @@ async function hash(value: string) {
     .join('');
 }
 
+async function loadForensicAuditInput(env: Bindings, audit: any): Promise<ForensicAuditInput> {
+  const auditId = audit.id as string;
+  const [vendorsRes, paymentsRes, coveragesRes, matchesRes, ratesRes, modifiersRes, linesRes] =
+    await Promise.all([
+      env.AUDITSHOCK_DB.prepare('SELECT id, canonical_name, normalized_name FROM vendors WHERE audit_id = ?')
+        .bind(auditId)
+        .all<any>(),
+      env.AUDITSHOCK_DB.prepare(
+        'SELECT id, vendor_id, source_document_id, amount_cents, payment_date, work_start_date, work_end_date, vendor_class_code FROM payments WHERE audit_id = ?'
+      )
+        .bind(auditId)
+        .all<any>(),
+      env.AUDITSHOCK_DB.prepare(
+        "SELECT c.source_document_id, c.source_page_number, c.effective_date, c.expiration_date, m.vendor_id FROM coverage_records c JOIN vendor_matches m ON m.coverage_record_id = c.id WHERE c.audit_id = ? AND m.audit_id = ? AND m.status = 'CONFIRMED' AND c.review_status = 'CONFIRMED' AND c.wc_coverage_indicated = 1 AND c.wc_section_present = 1"
+      )
+        .bind(auditId, auditId)
+        .all<any>(),
+      env.AUDITSHOCK_DB.prepare(
+        "SELECT vendor_id, coverage_record_id, deterministic_score, clef_probability FROM vendor_matches WHERE audit_id = ? AND status = 'NEEDS_REVIEW'"
+      )
+        .bind(auditId)
+        .all<any>(),
+      env.AUDITSHOCK_DB.prepare(
+        'SELECT class_code, description, rate_micros_per_100, confirmed_by_user FROM policy_class_rates WHERE audit_id = ?'
+      )
+        .bind(auditId)
+        .all<any>(),
+      env.AUDITSHOCK_DB.prepare(
+        'SELECT id, modifier_type, label, factor_micros, flat_cents, apply_order FROM policy_modifiers WHERE audit_id = ? ORDER BY apply_order ASC'
+      )
+        .bind(auditId)
+        .all<any>(),
+      env.AUDITSHOCK_DB.prepare(
+        "SELECT * FROM carrier_charge_lines WHERE audit_id = ? AND review_status <> 'REJECTED' ORDER BY created_at ASC, id ASC"
+      )
+        .bind(auditId)
+        .all<any>(),
+    ]);
+
+  return {
+    audit,
+    vendors: vendorsRes.results,
+    payments: paymentsRes.results,
+    confirmedCoverages: coveragesRes.results,
+    pendingMatches: matchesRes.results,
+    classRates: ratesRes.results,
+    modifiers: modifiersRes.results.map((m: any) => ({
+      id: m.id,
+      modifierType: m.modifier_type,
+      label: m.label,
+      factorMicros: m.factor_micros,
+      flatCents: m.flat_cents,
+      applyOrder: Number(m.apply_order ?? 0),
+    })),
+    carrierLines: linesRes.results,
+  };
+}
+
 export const api = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 api.use('/audits', bodyLimit({ maxSize: 4096 }));
 api.use('/auth/*', bodyLimit({ maxSize: 4096 }));
+api.use('/webhooks/*', bodyLimit({ maxSize: 256 * 1024 }));
 api.use('/audits/*', bodyLimit({ maxSize: 16 * 1024 * 1024 }));
 api.onError((error, c) => {
   if (error instanceof MutationConflict) return c.json({ error: 'Audit changed during operation. Retry.' }, 409);
@@ -154,6 +229,47 @@ api.post('/auth/verify-otp', async (c) => {
     .bind(uuidv4(), await hash(token), user.id, new Date(Date.now() + 30 * 86400000).toISOString())
     .run();
   return c.json({ token });
+});
+
+api.post('/webhooks/stripe', async (c) => {
+  const secret = c.env.STRIPE_WEBHOOK_SECRET?.trim();
+  if (!secret) return c.json({ error: 'Stripe webhook not configured' }, 503);
+
+  const rawBody = await c.req.text();
+  const valid = await verifyStripeWebhookSignature(rawBody, c.req.header('Stripe-Signature'), secret);
+  if (!valid) return c.json({ error: 'Invalid signature' }, 400);
+
+  const event = JSON.parse(rawBody) as {
+    type?: string;
+    data?: {
+      object?: {
+        id?: string;
+        payment_intent?: string | null;
+        payment_status?: string;
+        amount_total?: number | null;
+        currency?: string | null;
+        metadata?: { user_id?: string; audit_id?: string; tier?: string };
+      };
+    };
+  };
+
+  if (event.type === 'checkout.session.completed') {
+    const session = event.data?.object;
+    const userId = session?.metadata?.user_id;
+    const auditId = session?.metadata?.audit_id;
+    if (session?.payment_status === 'paid' && userId && auditId) {
+      await grantAuditRescueEntitlement(c.env, {
+        userId,
+        auditId,
+        paymentIntentId: session.payment_intent ?? null,
+        checkoutSessionId: session.id ?? null,
+        amountCents: session.amount_total ?? null,
+        currency: session.currency ?? 'usd',
+      });
+    }
+  }
+
+  return c.json({ received: true });
 });
 
 // Protected routes
@@ -581,6 +697,241 @@ protectedApi.post('/audits/:auditId/payments/bulk-work-dates', async (c) => {
   return c.json({ success: true, updated_count: updated });
 });
 
+protectedApi.put('/audits/:auditId/rates', async (c) => {
+  const auditId = c.req.param('auditId');
+  const body = putRatesSchema.parse(await c.req.json());
+
+  const statements = [
+    c.env.AUDITSHOCK_DB.prepare('DELETE FROM policy_class_rates WHERE audit_id = ?').bind(auditId),
+    c.env.AUDITSHOCK_DB.prepare('DELETE FROM policy_modifiers WHERE audit_id = ?').bind(auditId),
+  ];
+
+  for (const rate of body.class_rates) {
+    const code = rate.class_code.trim().toUpperCase();
+    statements.push(
+      c.env.AUDITSHOCK_DB.prepare(
+        `INSERT INTO policy_class_rates (id, audit_id, class_code, description, rate_micros_per_100, confirmed_by_user)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(
+        await hash(`${auditId}:rate:${code}`),
+        auditId,
+        code,
+        rate.description ?? null,
+        rate.rate_micros_per_100,
+        rate.confirmed_by_user ? 1 : 0
+      )
+    );
+  }
+
+  for (const [index, mod] of body.modifiers.entries()) {
+    statements.push(
+      c.env.AUDITSHOCK_DB.prepare(
+        `INSERT INTO policy_modifiers (id, audit_id, modifier_type, label, factor_micros, flat_cents, apply_order, confirmed_by_user)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        await hash(`${auditId}:mod:${index}:${mod.modifier_type}:${mod.apply_order}`),
+        auditId,
+        mod.modifier_type,
+        mod.label ?? null,
+        mod.factor_micros ?? null,
+        mod.flat_cents ?? null,
+        mod.apply_order,
+        mod.confirmed_by_user ? 1 : 0
+      )
+    );
+  }
+
+  await atomicMutation(c, statements);
+  return c.json({
+    success: true,
+    class_rates_count: body.class_rates.length,
+    modifiers_count: body.modifiers.length,
+  });
+});
+
+protectedApi.put('/audits/:auditId/worksheet-lines', async (c) => {
+  const auditId = c.req.param('auditId');
+  const body = putWorksheetLinesSchema.parse(await c.req.json());
+
+  const statements = [
+    c.env.AUDITSHOCK_DB.prepare('DELETE FROM carrier_charge_lines WHERE audit_id = ?').bind(auditId),
+  ];
+
+  for (const [index, line] of body.lines.entries()) {
+    const lineId = line.id ?? (await hash(`${auditId}:wsline:${index}:${line.raw_label}:${line.billed_exposure_cents}`));
+    statements.push(
+      c.env.AUDITSHOCK_DB.prepare(
+        `INSERT INTO carrier_charge_lines
+         (id, audit_id, source_document_id, source_page_number, vendor_id, raw_label, class_code, work_start_date, work_end_date, billed_exposure_cents, billed_rate_micros_per_100, billed_premium_cents, review_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        lineId,
+        auditId,
+        line.source_document_id ?? null,
+        line.source_page_number ?? null,
+        line.vendor_id ?? null,
+        line.raw_label,
+        line.class_code?.trim().toUpperCase() ?? null,
+        line.work_start_date ?? null,
+        line.work_end_date ?? null,
+        line.billed_exposure_cents,
+        line.billed_rate_micros_per_100 ?? null,
+        line.billed_premium_cents ?? null,
+        line.review_status
+      )
+    );
+  }
+
+  await atomicMutation(c, statements);
+  return c.json({ success: true, lines_count: body.lines.length });
+});
+
+protectedApi.get('/audits/:auditId/forensics', async (c) => {
+  const auditId = c.req.param('auditId');
+  const userId = c.get('userId');
+  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT * FROM audits WHERE id = ? AND user_id = ?')
+    .bind(auditId, userId)
+    .first<any>();
+  if (!audit) return c.json({ error: 'Not found' }, 404);
+
+  const forensicInput = await loadForensicAuditInput(c.env, audit);
+  const report = buildForensicReport(forensicInput);
+  const entitlement = await getAuditEntitlement(c.env, userId, auditId);
+
+  return c.json({
+    entitlement,
+    report,
+    class_rates: forensicInput.classRates,
+    modifiers: forensicInput.modifiers,
+    carrier_lines: forensicInput.carrierLines,
+  });
+});
+
+protectedApi.post('/audits/:auditId/scenarios/evaluate', async (c) => {
+  const auditId = c.req.param('auditId');
+  const userId = c.get('userId');
+  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT * FROM audits WHERE id = ? AND user_id = ?')
+    .bind(auditId, userId)
+    .first<any>();
+  if (!audit) return c.json({ error: 'Not found' }, 404);
+
+  const body = scenarioEvaluateSchema.parse(await c.req.json());
+  const forensicInput = await loadForensicAuditInput(c.env, audit);
+  const result = evaluateRecoveryScenario(forensicInput, {
+    ...(body.assumed_covered_vendor_ids ? { assumedCoveredVendorIds: body.assumed_covered_vendor_ids } : {}),
+    ...(body.removed_carrier_line_ids ? { removedCarrierLineIds: body.removed_carrier_line_ids } : {}),
+    ...(body.override_rates_by_class ? { overrideRatesByClass: body.override_rates_by_class } : {}),
+    ...(body.conditional_labor_percent_by_vendor
+      ? { conditionalLaborPercentByVendor: body.conditional_labor_percent_by_vendor }
+      : {}),
+  });
+
+  return c.json(result);
+});
+
+protectedApi.get('/audits/:auditId/entitlement', async (c) => {
+  const auditId = c.req.param('auditId');
+  const userId = c.get('userId');
+  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT id FROM audits WHERE id = ? AND user_id = ?')
+    .bind(auditId, userId)
+    .first();
+  if (!audit) return c.json({ error: 'Not found' }, 404);
+
+  return c.json(await getAuditEntitlement(c.env, userId, auditId));
+});
+
+protectedApi.post('/audits/:auditId/checkout', async (c) => {
+  const auditId = c.req.param('auditId');
+  const userId = c.get('userId');
+  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT id, name FROM audits WHERE id = ? AND user_id = ?')
+    .bind(auditId, userId)
+    .first<{ id: string; name: string | null }>();
+  if (!audit) return c.json({ error: 'Not found' }, 404);
+
+  const body = checkoutSchema.parse(await c.req.json().catch(() => ({})));
+  const origin = c.env.WEB_APP_ORIGIN?.trim() || 'https://auditshock.puphr.com';
+  try {
+    const session = await createAuditRescueCheckoutSession(c.env, {
+      userId,
+      auditId,
+      auditName: audit.name || 'Workers Comp Audit',
+      successUrl: body.success_url ?? `${origin}/audits/${auditId}?checkout=success`,
+      cancelUrl: body.cancel_url ?? `${origin}/audits/${auditId}?checkout=cancelled`,
+    });
+    return c.json(session);
+  } catch (error) {
+    return c.json(
+      { error: error instanceof Error ? error.message : 'Unable to start checkout' },
+      503
+    );
+  }
+});
+
+protectedApi.get('/audits/:auditId/export', async (c) => {
+  const auditId = c.req.param('auditId');
+  const userId = c.get('userId');
+  const audit = await c.env.AUDITSHOCK_DB.prepare('SELECT * FROM audits WHERE id = ? AND user_id = ?')
+    .bind(auditId, userId)
+    .first<any>();
+  if (!audit) return c.json({ error: 'Not found' }, 404);
+
+  const entitlement = await getAuditEntitlement(c.env, userId, auditId);
+  if (!entitlement.canExportPacket) {
+    return c.json(
+      {
+        error: 'Audit Rescue unlock required to export the indexed Evidence Packet. Your raw uploaded files remain freely downloadable.',
+        upgrade_required: true,
+        tier: entitlement.tier,
+      },
+      402
+    );
+  }
+
+  const forensicInput = await loadForensicAuditInput(c.env, audit);
+  const report = buildForensicReport(forensicInput);
+
+  const { results: docRows } = await c.env.AUDITSHOCK_DB.prepare(
+    'SELECT id, original_filename, object_key, document_type, processing_status FROM documents WHERE audit_id = ? ORDER BY created_at ASC, id ASC'
+  )
+    .bind(auditId)
+    .all<any>();
+
+  const artifacts: ExportDocumentArtifact[] = [];
+  for (const doc of docRows) {
+    const obj = await c.env.AUDITSHOCK_DOCS.get(doc.object_key);
+    if (!obj) continue;
+    artifacts.push({
+      id: doc.id,
+      original_filename: doc.original_filename,
+      document_type: doc.document_type,
+      processing_status: doc.processing_status,
+      bytes: new Uint8Array(await obj.arrayBuffer()),
+    });
+  }
+
+  const zipBytes = await buildEvidencePacketZip({
+    auditName: audit.name || auditId,
+    generatedAtIso: new Date().toISOString(),
+    forensicInput,
+    report,
+    documents: artifacts,
+  });
+
+  const safeFileBase = (audit.name || 'auditshock-packet')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'auditshock-packet';
+
+  return new Response(zipBytes.slice().buffer, {
+    headers: {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${safeFileBase}-evidence-packet.zip"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+});
+
 protectedApi.post('/audits/:auditId/analyze', async (c) => {
   const auditId = c.req.param('auditId');
   const userId = c.get('userId');
@@ -690,6 +1041,7 @@ protectedApi.get('/audits/:auditId/results', async (c) => {
   )
     .bind(auditId)
     .first();
+  const entitlement = await getAuditEntitlement(c.env, userId, auditId);
 
   let preliminaryExposureCents = 0;
   let preliminaryPremiumCents: number | null = 0;
@@ -729,6 +1081,7 @@ protectedApi.get('/audits/:auditId/results', async (c) => {
     documents,
     pages,
     audit,
+    entitlement,
     findings_stale: findingsStale,
     summary: {
       preliminary_exposure_cents: preliminaryExposureCents,
@@ -821,16 +1174,18 @@ protectedApi.patch('/audits/:auditId/payments/:paymentId', async (c) => {
       work_start_date: z.string(),
       work_end_date: z.string(),
       excluded_reason: z.string().trim().max(250).nullable().optional(),
+      vendor_class_code: z.string().trim().max(32).nullable().optional(),
     })
     .parse(await c.req.json());
   createAuditSchema.parse({ policy_period_start: body.work_start_date, policy_period_end: body.work_end_date });
   const result = await atomicMutation(c, [
     c.env.AUDITSHOCK_DB.prepare(
-      "UPDATE payments SET work_start_date = ?, work_end_date = ?, work_date_source = 'USER_SINGLE', excluded_reason = COALESCE(?, excluded_reason) WHERE id = ? AND audit_id = ? RETURNING id"
+      "UPDATE payments SET work_start_date = ?, work_end_date = ?, work_date_source = 'USER_SINGLE', excluded_reason = COALESCE(?, excluded_reason), vendor_class_code = COALESCE(?, vendor_class_code) WHERE id = ? AND audit_id = ? RETURNING id"
     ).bind(
       body.work_start_date,
       body.work_end_date,
       body.excluded_reason ?? null,
+      body.vendor_class_code?.trim().toUpperCase() ?? null,
       c.req.param('paymentId'),
       audit.id
     ),

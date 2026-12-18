@@ -9,6 +9,10 @@ export type Bindings = {
   EMAIL_FROM: string;
   CORS_ORIGIN?: string;
   AI_GATEWAY_ID?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  AUDIT_RESCUE_PRICE_CENTS?: string;
+  WEB_APP_ORIGIN?: string;
 };
 
 export type Variables = {

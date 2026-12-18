@@ -21,9 +21,11 @@ export async function auditMutationMiddleware(c: ApiContext, next: Next) {
   const match = /(?:^|\/)audits\/([^/]+)(?:\/|$)/.exec(c.req.path);
   if (
     !match ||
-    !['POST', 'PATCH', 'DELETE'].includes(c.req.method) ||
+    !['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method) ||
     c.req.path.endsWith('/analyze') ||
-    c.req.path.endsWith('/imports/preview')
+    c.req.path.endsWith('/imports/preview') ||
+    c.req.path.endsWith('/scenarios/evaluate') ||
+    c.req.path.endsWith('/checkout')
   ) {
     return next();
   }
