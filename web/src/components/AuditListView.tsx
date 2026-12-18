@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiClient, type AuditSummaryRow } from '../lib/api';
+import { FALLBACK_US_JURISDICTIONS, type JurisdictionOption } from '../lib/jurisdictions';
 
 interface Props {
   onSelectAudit: (auditId: string) => void;
@@ -7,6 +8,7 @@ interface Props {
 
 export function AuditListView({ onSelectAudit }: Props) {
   const [audits, setAudits] = useState<AuditSummaryRow[]>([]);
+  const [jurisdictions, setJurisdictions] = useState<JurisdictionOption[]>(FALLBACK_US_JURISDICTIONS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<'BILL_RESCUE' | 'PREP'>('BILL_RESCUE');
@@ -20,8 +22,14 @@ export function AuditListView({ onSelectAudit }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.listAudits();
-      setAudits(res.audits);
+      const [auditsRes, jurRes] = await Promise.all([
+        apiClient.listAudits(),
+        apiClient.listJurisdictions().catch(() => null),
+      ]);
+      setAudits(auditsRes.audits);
+      if (jurRes?.jurisdictions?.length) {
+        setJurisdictions(jurRes.jurisdictions);
+      }
     } catch (err: any) {
       setError(err?.message || 'Unable to load audits.');
     } finally {
@@ -32,6 +40,11 @@ export function AuditListView({ onSelectAudit }: Props) {
   useEffect(() => {
     void refresh();
   }, []);
+
+  const selectedProfile = jurisdictions.find((j) => j.code === jurisdiction);
+  const ncciStates = jurisdictions.filter((j) => j.regime === 'NCCI');
+  const independentStates = jurisdictions.filter((j) => j.regime === 'INDEPENDENT_BUREAU');
+  const monopolisticStates = jurisdictions.filter((j) => j.regime === 'MONOPOLISTIC_STATE_FUND');
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -58,8 +71,8 @@ export function AuditListView({ onSelectAudit }: Props) {
       <div className="card">
         <h1 style={{ margin: '0 0 6px', fontSize: 24 }}>Start a Workers&apos; Comp Audit Review</h1>
         <p className="muted" style={{ marginTop: 0 }}>
-          Know your exposure before you pay the bill. Every calculation runs deterministically on your uploaded
-          ledger, COIs, and carrier worksheets — zero hallucinated coverage.
+          Supports 47 US private-market jurisdictions (36 NCCI + 11 Independent Rating Bureaus) with explicit
+          abstention for the 4 monopolistic state funds (ND, OH, WA, WY).
         </p>
 
         {error && <div className="banner banner-error">{error}</div>}
@@ -145,7 +158,7 @@ export function AuditListView({ onSelectAudit }: Props) {
           </div>
           <div>
             <label className="label" htmlFor="audit-jurisdiction">
-              Jurisdiction
+              US State / Jurisdiction
             </label>
             <select
               id="audit-jurisdiction"
@@ -153,10 +166,48 @@ export function AuditListView({ onSelectAudit }: Props) {
               value={jurisdiction}
               onChange={(e) => setJurisdiction(e.target.value)}
             >
-              <option value="SC">South Carolina (SC — Supported)</option>
-              <option value="OTHER">Other State (Rule Abstention / Review)</option>
+              <optgroup label={`NCCI States (${ncciStates.length} — Supported)`}>
+                {ncciStates.map((j) => (
+                  <option key={j.code} value={j.code}>
+                    {j.name} ({j.code}) — NCCI
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={`Independent Rating Bureau States (${independentStates.length} — Supported)`}>
+                {independentStates.map((j) => (
+                  <option key={j.code} value={j.code}>
+                    {j.name} ({j.code}) — {j.bureauAcronym}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={`Monopolistic State Funds (${monopolisticStates.length} — Abstention Only)`}>
+                {monopolisticStates.map((j) => (
+                  <option key={j.code} value={j.code}>
+                    {j.name} ({j.code}) — {j.bureauAcronym} (State Fund Only)
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
+
+          {selectedProfile && (
+            <div style={{ gridColumn: '1 / -1' }}>
+              <div className={`banner ${selectedProfile.supported ? 'banner-warn' : 'banner-error'}`} style={{ marginBottom: 0 }}>
+                <div style={{ fontSize: 13 }}>
+                  <strong>
+                    {selectedProfile.name} ({selectedProfile.bureauAcronym})
+                  </strong>{' '}
+                  {selectedProfile.supported
+                    ? selectedProfile.usesNcciClassCodes
+                      ? '• Uses NCCI-aligned class codes.'
+                      : `• Uses ${selectedProfile.bureauAcronym} state-specific class codes (enter directly from your declarations page).`
+                    : '• Monopolistic state fund — private commercial WC reconstruction abstains cleanly.'}
+                  {selectedProfile.caveats?.[0] ? ` ${selectedProfile.caveats[0]}` : ''}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div style={{ gridColumn: '1 / -1' }}>
             <button type="submit" className="btn btn-primary" disabled={creating}>
               {creating ? 'Creating Workspace...' : 'Create Audit Workspace'}

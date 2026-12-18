@@ -14,6 +14,7 @@ import {
   evaluateRecoveryScenario,
   type ForensicAuditInput,
 } from '../analysis/forensics';
+import { listAllJurisdictions } from '../rules/registry';
 import { buildEvidencePacketZip, type ExportDocumentArtifact } from '../export/packet';
 import {
   createAuditRescueCheckoutSession,
@@ -121,6 +122,15 @@ api.onError((error, c) => {
   if (error instanceof z.ZodError || error instanceof SyntaxError) return c.json({ error: 'Invalid request' }, 400);
   console.error('Request failed', error.name);
   return c.json({ error: 'Request failed. Please try again.' }, 500);
+});
+
+api.get('/jurisdictions', (c) => {
+  const jurisdictions = listAllJurisdictions();
+  return c.json({
+    total: jurisdictions.length,
+    supported_count: jurisdictions.filter((j) => j.supported).length,
+    jurisdictions,
+  });
 });
 
 api.post('/auth/request-otp', async (c) => {
@@ -309,7 +319,7 @@ protectedApi.post('/audits', async (c) => {
       body.name || null,
       body.policy_period_start || null,
       body.policy_period_end || null,
-      body.jurisdiction || 'SC',
+      (body.jurisdiction || 'SC').toUpperCase(),
       body.workflow_mode || 'PREP'
     )
     .run();
@@ -758,7 +768,8 @@ protectedApi.put('/audits/:auditId/worksheet-lines', async (c) => {
   ];
 
   for (const [index, line] of body.lines.entries()) {
-    const lineId = line.id ?? (await hash(`${auditId}:wsline:${index}:${line.raw_label}:${line.billed_exposure_cents}`));
+    const lineId =
+      line.id ?? (await hash(`${auditId}:wsline:${index}:${line.raw_label}:${line.billed_exposure_cents}`));
     statements.push(
       c.env.AUDITSHOCK_DB.prepare(
         `INSERT INTO carrier_charge_lines
@@ -801,6 +812,7 @@ protectedApi.get('/audits/:auditId/forensics', async (c) => {
   return c.json({
     entitlement,
     report,
+    jurisdiction_profile: report.jurisdictionProfile,
     class_rates: forensicInput.classRates,
     modifiers: forensicInput.modifiers,
     carrier_lines: forensicInput.carrierLines,
@@ -917,10 +929,11 @@ protectedApi.get('/audits/:auditId/export', async (c) => {
     documents: artifacts,
   });
 
-  const safeFileBase = (audit.name || 'auditshock-packet')
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60) || 'auditshock-packet';
+  const safeFileBase =
+    (audit.name || 'auditshock-packet')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'auditshock-packet';
 
   return new Response(zipBytes.slice().buffer, {
     headers: {
@@ -1151,7 +1164,7 @@ protectedApi.patch('/audits/:auditId', async (c) => {
       merged.exposure_basis ?? null,
       merged.wc_rate_micros_per_100 ?? null,
       confirmedAt ?? null,
-      merged.jurisdiction ?? 'SC',
+      (merged.jurisdiction ?? 'SC').toUpperCase(),
       merged.workflow_mode ?? 'PREP',
       auditId
     ),

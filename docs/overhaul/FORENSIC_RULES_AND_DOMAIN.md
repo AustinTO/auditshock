@@ -1,20 +1,25 @@
 # Forensic Calculation Engine & Domain Rules
 
-## 1. Single-Jurisdiction Static Rule Registry (No RAG)
+## 1. Static US Jurisdiction Rule Registry (No RAG)
 
-* **Start with South Carolina (`SC`) only.** Do not make nationwide claims.
-* **No Vectorize or AI Search:** A single state's workers' compensation subcontractor audit rules fit cleanly in a versioned, code-reviewed TypeScript/JSON registry (`worker/src/rules/registry/sc.ts`). Every rule executes deterministically with zero retrieval drift.
+* **Coverage:** Supports **47 US private-market jurisdictions** (36 NCCI jurisdictions [35 states + DC] + 11 Independent Rating Bureau states: CA, DE, IN, MA, MI, MN, NJ, NY, NC, PA, WI) via versioned, code-reviewed TypeScript registries (`worker/src/rules/registry/us.ts`, `sc.ts`, `index.ts`).
+* **Explicit Monopolistic Abstention:** The **4 monopolistic state-fund states** (`ND` WSI, `OH` BWC, `WA` L&I, `WY` DWS) are explicitly registered with `supported: false` and emit `UNSUPPORTED_RULE_NEEDS_REVIEW` rather than applying invalid private-market per-$100 payroll math (e.g., Washington L&I rates by worker hours, not payroll).
+* **No Vectorize or AI Search:** Static rule registries execute deterministically with zero retrieval drift and surface state-specific bureau authorities, class-code systems, and statutory caveats directly in the UI and exported `00_Audit_Summary.pdf`.
+* **Key State-Specific Notices Built In:**
+  * **New York (`NY` / NYCIRB):** Explicitly flags that ACORD 25 is *not* valid statutory proof of NY WC coverage (requires Form `C-105.2`, `U-26.3`, `SI-12`, or `CE-200` exemption) and uses NYCIRB class codes.
+  * **California (`CA` / WCIRB):** Flags WCIRB class codes, AB 5 / ABC test, and Cal. Lab. Code § 2750.5 unlicensed-subcontractor rules.
+  * **Texas (`TX` / NCCI Advisory):** Notes voluntary/non-subscriber WC framework and DWC Form-83 / Form-85 written agreements when a TX WC policy is carried.
+  * **Florida (`FL` / NCCI):** Flags Fla. Stat. § 440.05 / § 440.10 strict construction officer-exemption rules.
+  * **South Carolina (`SC` / NCCI):** Preserves S.C. Code §§ 42-1-400 & 42-1-410 statutory employer citations and rule IDs (`sc-...-v1`).
+  * **Other Independent Bureaus (`DE`, `IN`, `MA`, `MI`, `MN`, `NJ`, `NC`, `PA`, `WI`):** Record exact rating bureau authority, URL, and whether state-specific class codes replace NCCI codes.
 * **Mandatory Rule Record Fields:**
-  * `id`, `jurisdiction` (`'SC'`), `effective_from`, `effective_to`, `status` (`'DRAFT' | 'APPROVED' | 'DEPRECATED'`)
-  * `authority_source` (statute / SCWCC / NCCI / carrier manual reference + URL + retrieval date)
-  * `reviewer` (qualified insurance professional sign-off before `'APPROVED'`)
-  * `applicability_predicate` & deterministic `calculation_mode`
-  * `limitations_notice` (displayed in UI and export packet)
-* **Safe Abstention:** If a jurisdiction, policy effective date, or exposure basis has no `'APPROVED'` rule record, the engine emits `UNSUPPORTED_RULE_NEEDS_REVIEW` rather than guessing.
-* **Baseline Domain Guardrails (South Carolina & General WC):**
+  * `id`, `jurisdiction`, `effective_from`, `effective_to`, `status` (`'DRAFT' | 'APPROVED' | 'DEPRECATED'`)
+  * `authority_source`, `authority_url`, `retrieved_at`, `reviewer`
+  * `calculation_mode`, `description`, `limitations_notice`
+* **Baseline Domain Guardrails:**
   * A COI alone is documentary evidence only — never an absolute legal guarantee of coverage (policies can cancel mid-term).
   * Never auto-apply sole-proprietor/owner exemptions, statutory-employee exclusions, or class-code reclassifications without explicit user + professional confirmation.
-  * Preserve `FULL_VENDOR_PAYMENTS` as the default conservative basis. Conditional labor/material splits (e.g., documented itemized invoices separating materials from labor) are modeled strictly as **conditional scenarios** requiring verified invoices and an approved rule record.
+  * Preserve `FULL_VENDOR_PAYMENTS` as the default conservative basis (using the user's actual policy declaration class rates). Conditional labor/material splits remain `DRAFT` hypothetical scenarios requiring itemized invoices.
 
 ---
 
@@ -40,40 +45,23 @@ If modifiers are unknown, the engine reports **Manual Premium Impact Only (Pre-M
 
 ## 3. Finding Taxonomy & Non-Overlap Accounting
 
-Every finding produced by `analyzeAudit()` has a strict typed structure:
-```json
-{
-  "id": "deterministic-hash",
-  "tier": "PRELIMINARY_PROXY | VERIFIED",
-  "category": "MISSING_COI | COVERAGE_GAP | SPANS_POLICY_BOUNDARY | BILL_MATH_MISMATCH | DUPLICATE_CARRIER_CHARGE | RATE_MISMATCH | OUT_OF_PERIOD_CHARGE | UNCONFIRMED_WORK_DATES | AMBIGUOUS_VENDOR_ALIAS",
-  "severity": "HIGH | MEDIUM | INFO",
-  "vendor_id": "uuid",
-  "evidence_refs": [{ "document_id": "...", "page": 1, "excerpt": "..." }],
-  "rule_id": "sc-uninsured-sub-full-payment-v1",
-  "calculation_trace": { "exposure_cents": 1500000, "rate_micros": 8500000, "manual_premium_cents": 127500 },
-  "impact_cents": 127500,
-  "assumptions": ["FULL_VENDOR_PAYMENTS", "PRE_MODIFIER_MANUAL_RATE"],
-  "next_action": "Request COI covering 2025-06-01 to 2025-06-30 from Smith Roofing LLC"
-}
-```
+Every finding produced by `buildForensicReport()` has a strict typed structure (`id`, `tier`, `category`, `severity`, `vendor_id`, `evidence_refs`, `rule_id`, `calculation_trace`, `impact_cents`, `effort`, `assumptions`, `next_action`).
 
-### Explicit Policy-Boundary Fix
-* **Old Bug:** `audit.ts` marked work spanning `policy_period_start` or `policy_period_end` as `WORK_DATE_UNKNOWN`.
-* **Fixed Rule:**
-  * `workEnd < policyStart || workStart > policyEnd` -> `OUTSIDE_AUDIT_PERIOD` ($0 exposure; if billed by carrier, emits `OUT_OF_PERIOD_CHARGE` discrepancy).
-  * `workStart < policyStart && workEnd >= policyStart` (or crossing `policyEnd`) -> `SPANS_POLICY_BOUNDARY` (requires explicit allocation/invoice split; never auto-prorated silently).
+### Explicit Policy-Boundary Rule
+* `workEnd < policyStart || workStart > policyEnd` -> `OUTSIDE_AUDIT_PERIOD` ($0 exposure; if billed by carrier, emits `OUT_OF_PERIOD_CHARGE`).
+* `workStart < policyStart && workEnd >= policyStart` (or crossing `policyEnd`) -> `SPANS_POLICY_BOUNDARY` (requires explicit allocation/invoice split; never auto-prorated silently).
 
 ### Non-Overlap Scenario Engine
-* Users can toggle hypothetical recovery scenarios (e.g., *"If Smith Roofing supplies a valid COI for June 2025"* or *"If Carrier removes duplicate line #4"*) without mutating source records.
-* Because findings can overlap (e.g., a vendor has both a missing COI *and* a duplicate carrier charge), scenario totals are always recomputed from the underlying payment/charge-line ledger — **never** by naively summing individual finding amounts.
+* Users can toggle hypothetical recovery scenarios without mutating source records.
+* Scenario totals are always recomputed from the underlying payment/charge-line ledger — **never** by naively summing individual finding amounts.
 
 ---
 
 ## 4. Ranked Recovery Planner & Evidence Packet Export
 
-* **Recovery Queue Ranking:** Actions are ranked by `(plausible_incremental_impact_cents DESC, evidence_effort ASC)` — chasing one $18,000 missing COI always ranks above fixing twelve $150 misc payments. Unknown-impact items are grouped cleanly under *"Needs Rate/Date to Quantify"*.
+* **Recovery Queue Ranking:** Actions are ranked by `(plausible_incremental_impact_cents DESC, evidence_effort ASC)`; unknown-impact items are grouped cleanly under *"Needs Rate, Work Dates, or State Review to Quantify"*.
 * **Dispute-Ready Export Packet (ZIP + Summary PDF):**
-  1. `00_Audit_Summary.pdf` — Executive comparison (Carrier Billed vs. Reconstructed vs. Verified Discrepancies), explicit assumptions & limitations disclaimer, calculation traces, and list of unresolved items.
+  1. `00_Audit_Summary.pdf` — Executive comparison, jurisdiction bureau & state-specific caveats, calculation traces, unresolved items, and limitations disclaimer.
   2. `01_Reconciliation_Ledger.csv` — Row-level payment/work-date/coverage/class-code audit trail.
-  3. `02_Supporting_Evidence/` — Original unmodified PDFs/images indexed by vendor name and referenced by filename + page number in the summary PDF.
-  4. Never auto-emails or submits to a carrier; designed for the contractor or their broker to review and send.
+  3. `02_Supporting_Evidence/` — Original unmodified PDFs/images indexed by filename.
+  4. Never auto-emails or submits to a carrier.

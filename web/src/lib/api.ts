@@ -94,6 +94,11 @@ export interface AuditSummaryRow {
 }
 
 export const apiClient = {
+  listJurisdictions() {
+    return apiFetch<{ total: number; supported_count: number; jurisdictions: any[] }>('/jurisdictions', {
+      auth: false,
+    });
+  },
   requestOtp(email: string) {
     return apiFetch<{ success: boolean }>('/auth/request-otp', {
       method: 'POST',

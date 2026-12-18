@@ -60,6 +60,11 @@ class ApiClient extends ChangeNotifier {
     return token != null && token.isNotEmpty;
   }
 
+  Future<List<dynamic>> listJurisdictions() async {
+    final response = await _dio.get('/jurisdictions');
+    return response.data['jurisdictions'] as List<dynamic>;
+  }
+
   Future<void> requestOtp(String email) async {
     await _dio.post('/auth/request-otp', data: {'email': email});
   }
@@ -96,6 +101,7 @@ class ApiClient extends ChangeNotifier {
     required String name,
     String? start,
     String? end,
+    String? jurisdiction,
   }) async {
     final response = await _dio.post(
       '/audits',
@@ -103,6 +109,7 @@ class ApiClient extends ChangeNotifier {
         'name': name,
         'policy_period_start': ?start,
         'policy_period_end': ?end,
+        'jurisdiction': ?jurisdiction,
       },
     );
     return response.data['auditId'];

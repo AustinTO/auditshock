@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiClient, ApiError } from '../lib/api';
 import { formatCents, formatMicrosUsd, humanizeCode } from '../lib/format';
+import { FALLBACK_US_JURISDICTIONS } from '../lib/jurisdictions';
 import { EvidenceSplitPane } from './EvidenceSplitPane';
 import { ImportWizardModal } from './ImportWizardModal';
 import { RatesWorksheetPanel } from './RatesWorksheetPanel';
@@ -28,6 +29,7 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
   const [selectedMergeIds, setSelectedMergeIds] = useState<string[]>([]);
   const [policyStart, setPolicyStart] = useState('');
   const [policyEnd, setPolicyEnd] = useState('');
+  const [jurisdiction, setJurisdiction] = useState('SC');
   const [defaultRate, setDefaultRate] = useState('');
 
   async function refreshAll() {
@@ -41,6 +43,7 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
       setForensics(forenData);
       setPolicyStart(resData.audit.policy_period_start ?? '');
       setPolicyEnd(resData.audit.policy_period_end ?? '');
+      setJurisdiction(resData.audit.jurisdiction ?? 'SC');
       setDefaultRate(
         resData.audit.wc_rate_micros_per_100 != null
           ? (resData.audit.wc_rate_micros_per_100 / 1_000_000).toFixed(2)
@@ -129,13 +132,14 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
         return;
       }
       await apiClient.updateAudit(auditId, {
+        jurisdiction,
         policy_period_start: policyStart,
         policy_period_end: policyEnd,
         exposure_basis: 'FULL_VENDOR_PAYMENTS',
         wc_rate_micros_per_100: Math.round(rateNum * 1_000_000),
         assumptions_confirmed: true,
       });
-      setNotice('Policy period and default screening rate confirmed.');
+      setNotice('Jurisdiction, policy period, and default screening rate confirmed.');
       await refreshAll();
     } catch (err: any) {
       setError(err?.message || 'Unable to update policy settings.');
@@ -242,6 +246,7 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
   const { audit, summary, ai_usage: aiUsage, vendors, aliases, payments, documents, pages, coverages, matches } = results;
   const entitlement = forensics?.entitlement ?? results.entitlement;
   const report = forensics?.report;
+  const jurisdictionProfile = forensics?.jurisdiction_profile ?? report?.jurisdictionProfile;
   const reconstruction = report?.reconstruction;
   const ledgerDocs = documents.filter((d: any) => /\.(csv|xlsx)$/i.test(d.original_filename || ''));
 
@@ -255,7 +260,11 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
           <div>
             <h1 style={{ margin: 0, fontSize: 22 }}>{audit.name || 'Workers Comp Audit'}</h1>
             <div className="row" style={{ marginTop: 4, fontSize: 13 }}>
-              <span className="badge badge-info">{audit.jurisdiction || 'SC'}</span>
+              <span className={`badge ${jurisdictionProfile?.supported === false ? 'badge-high' : 'badge-info'}`}>
+                {jurisdictionProfile
+                  ? `${jurisdictionProfile.name} (${jurisdictionProfile.bureauAcronym})`
+                  : audit.jurisdiction || 'SC'}
+              </span>
               <span className="badge badge-warn">{audit.status}</span>
               <span className="muted">
                 Workers AI Cost: <span className="mono">{formatMicrosUsd(aiUsage?.total_cost_micros)}</span> (
@@ -309,6 +318,15 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
           </button>
         </div>
       </div>
+
+      {jurisdictionProfile?.caveats?.length > 0 && (
+        <div className={`banner ${jurisdictionProfile.supported ? 'banner-warn' : 'banner-error'}`}>
+          <div style={{ fontSize: 13 }}>
+            <strong>{jurisdictionProfile.name} ({jurisdictionProfile.bureauAcronym}) Notice:</strong>{' '}
+            {jurisdictionProfile.caveats.join(' ')}
+          </div>
+        </div>
+      )}
 
       {results.findings_stale && (
         <div className="banner banner-warn">
@@ -402,6 +420,17 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
         <div className="grid" style={{ gap: 18 }}>
           <form onSubmit={handleSavePolicyAssumptions} className="card grid grid-4" style={{ alignItems: 'end' }}>
             <div>
+              <label className="label">State / Jurisdiction</label>
+              <select className="select" value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)}>
+                {FALLBACK_US_JURISDICTIONS.map((j) => (
+                  <option key={j.code} value={j.code}>
+                    {j.name} ({j.code}) — {j.bureauAcronym}
+                    {!j.supported ? ' [State Fund]' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label className="label">Policy Start</label>
               <input className="input" type="date" value={policyStart} onChange={(e) => setPolicyStart(e.target.value)} required />
             </div>
@@ -421,9 +450,11 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
                 required
               />
             </div>
-            <button type="submit" className="btn btn-primary">
-              Confirm Policy &amp; Rate
-            </button>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <button type="submit" className="btn btn-primary">
+                Confirm Jurisdiction, Policy Period &amp; Rate
+              </button>
+            </div>
           </form>
 
           {ledgerDocs.length > 0 && (
@@ -500,7 +531,7 @@ export function AuditWorkspace({ auditId, onBack }: Props) {
 
             {report?.unknownImpactActions?.length > 0 && (
               <div className="card-subtle">
-                <div className="label">Needs Rate or Work Dates to Quantify</div>
+                <div className="label">Needs Rate, Work Dates, or State Review to Quantify</div>
                 <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 14 }}>
                   {report.unknownImpactActions.map((f: any) => (
                     <li key={f.id}>
