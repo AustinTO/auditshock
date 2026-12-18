@@ -1,3 +1,4 @@
+import type { Blob as WorkerBlob } from '@cloudflare/workers-types';
 import { Bindings } from '../types/env';
 import { normalizeName } from '../matching/normalize-name';
 import { previewLedgerImport, type LedgerColumnMapping } from '../parsers/ledger';
@@ -12,7 +13,8 @@ import {
   triagePdfPage,
   type ClairicMediaInput,
 } from '../ai/clairic';
-import { AiBudgetExceededError } from '../ai/workers-ai';
+import { extractCarrierWorksheetWithDeepSeek } from '../ai/worksheet';
+import { AiBudgetExceededError, MODEL_DEEPSEEK_V41_FLASH } from '../ai/workers-ai';
 import { CoiExtractionSchema, PolicyExtractionSchema, runStructuredExtraction } from '../ai/extraction';
 import { determineCoverageStatus } from '../rules/coverage';
 import { calculatePotentialExposure } from '../rules/exposure';
@@ -335,6 +337,7 @@ async function extractAndPersistMediaPage(
   pageNumber: number,
   pageType: string,
   media: ClairicMediaInput,
+  pageRawBytes?: Uint8Array,
   runId?: string
 ): Promise<{ extracted: boolean; reviewError: string | null }> {
   if (pageType === 'coi') {
@@ -429,6 +432,102 @@ async function extractAndPersistMediaPage(
       reviewError: extraction.truncated
         ? 'Policy page extraction was truncated. Verify dates against the original document.'
         : null,
+    };
+  }
+
+  if (pageType === 'audit_worksheet') {
+    let worksheetInput: { markdownText?: string; imageDataUrl?: string };
+    if (media.kind === 'image') {
+      worksheetInput = { imageDataUrl: `data:${media.contentType};base64,${media.base64}` };
+    } else if (pageRawBytes && typeof env.AI?.toMarkdown === 'function') {
+      const copy = new Uint8Array(pageRawBytes.byteLength);
+      copy.set(pageRawBytes);
+      const converted = await env.AI.toMarkdown({
+        name: `worksheet-p${pageNumber}.pdf`,
+        blob: new Blob([copy], { type: 'application/pdf' }) as unknown as WorkerBlob,
+      });
+      if (converted.format === 'error' || !converted.data?.trim()) {
+        return {
+          extracted: false,
+          reviewError: 'Carrier worksheet page text could not be extracted. Enter charge lines manually.',
+        };
+      }
+      worksheetInput = { markdownText: converted.data };
+    } else {
+      return {
+        extracted: false,
+        reviewError: 'Carrier worksheet requires manual line review.',
+      };
+    }
+
+    const { extraction, validation } = await extractCarrierWorksheetWithDeepSeek(
+      env,
+      auditId,
+      docId,
+      pageNumber,
+      worksheetInput
+    );
+    await assertWorkflowCurrent(env, auditId, runId);
+
+    await env.AUDITSHOCK_DB.prepare(
+      `INSERT OR IGNORE INTO document_facts
+       (id, document_id, fact_type, value_json, extractor, confidence, confirmed_by_user)
+       VALUES (?, ?, 'audit_worksheet', ?, ?, NULL, 0)`
+    )
+      .bind(
+        await id(`${docId}:p${pageNumber}:worksheet`),
+        docId,
+        JSON.stringify({ page_number: pageNumber, extraction, validation }),
+        MODEL_DEEPSEEK_V41_FLASH
+      )
+      .run();
+
+    for (const [idx, line] of extraction.charge_lines.entries()) {
+      await env.AUDITSHOCK_DB.prepare(
+        `INSERT OR IGNORE INTO carrier_charge_lines
+         (id, audit_id, source_document_id, source_page_number, raw_label, class_code, work_start_date, work_end_date, billed_exposure_cents, billed_rate_micros_per_100, billed_premium_cents, review_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEEDS_REVIEW')`
+      )
+        .bind(
+          await id(`${docId}:p${pageNumber}:wsline:${idx}`),
+          auditId,
+          docId,
+          pageNumber,
+          line.raw_label,
+          line.class_code?.trim().toUpperCase() ?? null,
+          normalizeDate(line.work_start_date) ?? null,
+          normalizeDate(line.work_end_date) ?? null,
+          line.billed_exposure_cents,
+          line.billed_rate_micros_per_100 ?? null,
+          line.billed_premium_cents ?? null
+        )
+        .run();
+    }
+
+    for (const [idx, mod] of extraction.modifiers.entries()) {
+      await env.AUDITSHOCK_DB.prepare(
+        `INSERT OR IGNORE INTO policy_modifiers
+         (id, audit_id, modifier_type, label, factor_micros, flat_cents, apply_order, confirmed_by_user)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0)`
+      )
+        .bind(
+          await id(`${docId}:p${pageNumber}:wsmod:${idx}`),
+          auditId,
+          mod.modifier_type,
+          mod.label ?? null,
+          mod.factor_micros ?? null,
+          mod.flat_cents ?? null,
+          mod.apply_order
+        )
+        .run();
+    }
+
+    return {
+      extracted: true,
+      reviewError:
+        validation.lineMathDiscrepancies.length > 0
+          ? `Extracted ${extraction.charge_lines.length} carrier charge line(s) with ${validation.lineMathDiscrepancies.length} math discrepancy flag(s). Verify against original worksheet.`
+          : null,
     };
   }
 
@@ -562,6 +661,7 @@ async function processPdfWithClairic(
         page.pageNumber,
         triage.documentType,
         { kind: 'pdf', base64 },
+        page.bytes,
         runId
       );
       if (result.extracted) extractedPages++;
@@ -664,6 +764,7 @@ async function processImageWithClefAndClairic(
         1,
         kind,
         { kind: 'image', contentType, base64 },
+        bytes,
         runId
       );
       reviewError = result.reviewError;
@@ -912,8 +1013,6 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
       };
     });
 
-    // Tier 1 (PRELIMINARY_PROXY): Fast screening view using confirmed work dates when available
-    // and falling back strictly to payment_date as an explicitly badged unverified proxy.
     const preliminaryPayments = vendorPayments.map((payment) => {
       const workStart = normalizeDate(payment.work_start_date),
         workEnd = normalizeDate(payment.work_end_date);
@@ -959,7 +1058,6 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
       ],
     };
 
-    // Tier 2 (VERIFIED): Dispute-ready calculation requiring confirmed dates, policy, rate, and review.
     const allDatesResolved = evaluated.every(
       (p) => p.coverageStatus !== 'WORK_DATE_UNKNOWN' && p.coverageStatus !== 'SPANS_POLICY_BOUNDARY'
     );
