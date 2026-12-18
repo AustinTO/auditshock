@@ -71,7 +71,7 @@ afterAll(() => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Scenarios, Stripe Entitlements & Export', () => {
+describe('Sprint 3 API: Jurisdictions, Funnel Telemetry, Rates, Worksheets, Forensics, Stripe & Export', () => {
   it('exposes the 51-jurisdiction US catalog (47 supported + 4 monopolistic abstentions)', async () => {
     const res = await request('/jurisdictions', undefined, null, 'GET');
     expect(res.status).toBe(200);
@@ -80,6 +80,39 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     expect(body.supported_count).toBe(47);
     expect(body.jurisdictions.find((j) => j.code === 'NY')?.bureauAcronym).toBe('NYCIRB');
     expect(body.jurisdictions.find((j) => j.code === 'WA')?.supported).toBe(false);
+  });
+
+  it('records allowlisted non-PII funnel events and rejects arbitrary or PII-bearing fields', async () => {
+    const ok = await request(
+      '/funnel/events',
+      {
+        event_name: 'cta_bill_rescue',
+        workflow_mode: 'BILL_RESCUE',
+        jurisdiction: 'sc',
+        utm_source: 'google_ads',
+      },
+      null,
+      'POST'
+    );
+    expect(ok.status).toBe(202);
+    const stored = await db
+      .prepare("SELECT event_name, workflow_mode, jurisdiction, utm_source FROM funnel_events WHERE event_name = 'cta_bill_rescue'")
+      .first();
+    expect(stored).toEqual({
+      event_name: 'cta_bill_rescue',
+      workflow_mode: 'BILL_RESCUE',
+      jurisdiction: 'SC',
+      utm_source: 'google_ads',
+    });
+
+    // Reject unknown extra keys (such as email/PII) via strictObject
+    const rejected = await request(
+      '/funnel/events',
+      { event_name: 'landing_view', email: 'do-not-store@example.org' },
+      null,
+      'POST'
+    );
+    expect(rejected.status).toBe(400);
   });
 
   it('reconstructs carrier worksheets, evaluates scenarios, enforces 402 export gate, unlocks via signed Stripe webhook, and blocks IDOR', async () => {
@@ -93,7 +126,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     expect(createRes.status).toBe(200);
     const { auditId } = await createRes.json();
 
-    // Upload and commit a small CSV ledger
     const form = new FormData();
     form.set(
       'file',
@@ -114,7 +146,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     const vendorId = results.vendors[0].id;
     const ownerUserId = results.audit.user_id;
 
-    // Save multi-class rate schedule and EMR modifier
     const ratesRes = await request(
       `/audits/${auditId}/rates`,
       {
@@ -126,7 +157,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     );
     expect(ratesRes.status).toBe(200);
 
-    // Save carrier worksheet lines with a rate mismatch + duplicate charge
     const wsRes = await request(
       `/audits/${auditId}/worksheet-lines`,
       {
@@ -160,7 +190,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     );
     expect(wsRes.status).toBe(200);
 
-    // Fetch forensics report
     const forensicsRes = await request(`/audits/${auditId}/forensics`, undefined, token, 'GET');
     expect(forensicsRes.status).toBe(200);
     const forensics = await forensicsRes.json();
@@ -170,7 +199,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     expect(forensics.report.findings.some((f) => f.category === 'DUPLICATE_CARRIER_CHARGE')).toBe(true);
     expect(forensics.report.findings.some((f) => f.category === 'RATE_MISMATCH')).toBe(true);
 
-    // Evaluate non-overlap scenario
     const scenRes = await request(`/audits/${auditId}/scenarios/evaluate`, {
       removed_carrier_line_ids: ['line-2'],
       override_rates_by_class: { '5551': 10_000_000 },
@@ -180,11 +208,9 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     expect(scen.hypothetical).toBe(true);
     expect(scen.carrierPremiumDeltaCents).toBeGreaterThan(0);
 
-    // Export is gated with 402 before payment, while raw original document download remains 200
     expect((await request(`/audits/${auditId}/export`, undefined, token, 'GET')).status).toBe(402);
     expect((await request(`/audits/${auditId}/documents/${docId}/content`, undefined, token, 'GET')).status).toBe(200);
 
-    // Cross-tenant IDOR checks on every new endpoint
     expect((await request(`/audits/${auditId}/forensics`, undefined, otherToken, 'GET')).status).toBe(404);
     expect((await request(`/audits/${auditId}/entitlement`, undefined, otherToken, 'GET')).status).toBe(404);
     expect((await request(`/audits/${auditId}/export`, undefined, otherToken, 'GET')).status).toBe(404);
@@ -192,7 +218,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     expect((await request(`/audits/${auditId}/worksheet-lines`, { lines: [] }, otherToken, 'PUT')).status).toBe(404);
     expect((await request(`/audits/${auditId}/scenarios/evaluate`, {}, otherToken, 'POST')).status).toBe(404);
 
-    // Invalid Stripe signature rejected
     const webhookBody = JSON.stringify({
       type: 'checkout.session.completed',
       data: {
@@ -213,7 +238,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     );
     expect(badWebhook.status).toBe(400);
 
-    // Valid signed Stripe webhook grants entitlement idempotently
     const nowSec = Math.floor(Date.now() / 1000);
     const validSig = await computeStripeHmacHex(env.STRIPE_WEBHOOK_SECRET, `${nowSec}.${webhookBody}`);
     for (let i = 0; i < 2; i++) {
@@ -228,7 +252,6 @@ describe('Sprint 3 API: Jurisdictions, Rates, Carrier Worksheets, Forensics, Sce
     const entRes = await request(`/audits/${auditId}/entitlement`, undefined, token, 'GET');
     expect((await entRes.json()).tier).toBe('AUDIT_RESCUE');
 
-    // Export now succeeds and returns a valid ZIP archive
     const exportRes = await request(`/audits/${auditId}/export`, undefined, token, 'GET');
     expect(exportRes.status).toBe(200);
     expect(exportRes.headers.get('Content-Type')).toBe('application/zip');

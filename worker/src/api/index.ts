@@ -47,6 +47,22 @@ const coverageReviewSchema = z.object({
 });
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
 
+const funnelEventSchema = z.strictObject({
+  event_name: z.enum([
+    'landing_view',
+    'calculator_interacted',
+    'state_checked',
+    'cta_start_scan',
+    'cta_bill_rescue',
+    'otp_screen_opened',
+    'checkout_clicked',
+  ]),
+  workflow_mode: z.enum(['PREP', 'BILL_RESCUE']).optional(),
+  jurisdiction: z.string().trim().regex(/^[A-Za-z]{2}$/).optional(),
+  utm_source: z.string().trim().max(64).regex(/^[a-zA-Z0-9._-]+$/).optional(),
+  utm_campaign: z.string().trim().max(64).regex(/^[a-zA-Z0-9._-]+$/).optional(),
+});
+
 async function hash(value: string) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))))
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -115,6 +131,7 @@ export const api = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 api.use('/audits', bodyLimit({ maxSize: 4096 }));
 api.use('/auth/*', bodyLimit({ maxSize: 4096 }));
+api.use('/funnel/*', bodyLimit({ maxSize: 2048 }));
 api.use('/webhooks/*', bodyLimit({ maxSize: 256 * 1024 }));
 api.use('/audits/*', bodyLimit({ maxSize: 16 * 1024 * 1024 }));
 api.onError((error, c) => {
@@ -131,6 +148,34 @@ api.get('/jurisdictions', (c) => {
     supported_count: jurisdictions.filter((j) => j.supported).length,
     jurisdictions,
   });
+});
+
+api.post('/funnel/events', async (c) => {
+  const body = funnelEventSchema.parse(await c.req.json());
+  const now = Date.now();
+  const windowEnd = (Math.floor(now / 900000) + 1) * 900000;
+  const bucketKey = await hash('funnel:' + (c.req.header('CF-Connecting-IP') ?? 'local') + ':' + windowEnd);
+  const limit = await c.env.AUDITSHOCK_DB.prepare(
+    'INSERT INTO auth_request_limits (bucket_key, requests, expires_at) VALUES (?, 1, ?) ON CONFLICT(bucket_key) DO UPDATE SET requests = requests + 1 RETURNING requests'
+  )
+    .bind(bucketKey, windowEnd)
+    .first<{ requests: number }>();
+  if (!limit || limit.requests > 60) return c.json({ recorded: false }, 429);
+
+  await c.env.AUDITSHOCK_DB.prepare(
+    'INSERT INTO funnel_events (id, event_name, workflow_mode, jurisdiction, utm_source, utm_campaign) VALUES (?, ?, ?, ?, ?, ?)'
+  )
+    .bind(
+      uuidv4(),
+      body.event_name,
+      body.workflow_mode ?? null,
+      body.jurisdiction ? body.jurisdiction.toUpperCase() : null,
+      body.utm_source ?? null,
+      body.utm_campaign ?? null
+    )
+    .run();
+
+  return c.json({ recorded: true }, 202);
 });
 
 api.post('/auth/request-otp', async (c) => {
