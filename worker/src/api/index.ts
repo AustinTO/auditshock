@@ -906,14 +906,14 @@ protectedApi.post('/audits/:auditId/checkout', async (c) => {
   if (!audit) return c.json({ error: 'Not found' }, 404);
 
   const body = checkoutSchema.parse(await c.req.json().catch(() => ({})));
-  const origin = c.env.WEB_APP_ORIGIN?.trim() || 'https://auditshock.puphr.com';
+  const origin = c.env.WEB_APP_ORIGIN?.trim() || 'https://auditshock.app.puphr.com';
   try {
     const session = await createAuditRescueCheckoutSession(c.env, {
       userId,
       auditId,
       auditName: audit.name || 'Workers Comp Audit',
-      successUrl: body.success_url ?? `${origin}/audits/${auditId}?checkout=success`,
-      cancelUrl: body.cancel_url ?? `${origin}/audits/${auditId}?checkout=cancelled`,
+      successUrl: body.success_url ?? `${origin}/?audit=${auditId}&checkout=success`,
+      cancelUrl: body.cancel_url ?? `${origin}/?audit=${auditId}&checkout=cancelled`,
     });
     return c.json(session);
   } catch (error) {

@@ -2,9 +2,16 @@
   "name": "auditshock-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-06",
+  "workers_dev": true,
   "observability": {
     "enabled": true
   },
+  "routes": [
+    {
+      "pattern": "auditshock.app.puphr.com",
+      "custom_domain": true
+    }
+  ],
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",
@@ -41,7 +48,8 @@
     }
   ],
   "vars": {
-    "EMAIL_FROM": "AuditShock <noreply@auth.trusthentic.com>"
+    "EMAIL_FROM": "AuditShock <noreply@auth.trusthentic.com>",
+    "WEB_APP_ORIGIN": "https://auditshock.app.puphr.com"
   },
   "triggers": {
     "crons": [

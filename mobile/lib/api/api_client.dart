@@ -10,9 +10,10 @@ final apiClientProvider = Provider<ApiClient>((ref) {
 class ApiClient extends ChangeNotifier {
   final Dio _dio;
 
+  // Custom Worker domain until auditshock.app is purchased.
   static const baseUrl = String.fromEnvironment(
     'AUDITSHOCK_API_URL',
-    defaultValue: 'https://auditshock-api.austintaylorodell.workers.dev/v1',
+    defaultValue: 'https://auditshock.app.puphr.com/v1',
   );
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
 
