@@ -1,6 +1,7 @@
 import { Bindings } from '../types/env';
-import { parseCsvLedger } from '../parsers/csv';
 import { normalizeName } from '../matching/normalize-name';
+import { previewLedgerImport, type LedgerColumnMapping } from '../parsers/ledger';
+import { suggestCandidateVendorMatches } from '../matching/aliases';
 import { convertToMarkdown } from '../documents/convert';
 import { bytesToBase64, inspectAndSplitPdf } from '../documents/pdf';
 import { askClef, askClefImage } from '../ai/clef';
@@ -86,6 +87,16 @@ export async function assertWorkflowCurrent(env: Bindings, auditId: string, runI
 const field = (value: any) => value?.value;
 const textField = (value: any) => (typeof field(value) === 'string' ? field(value) : null);
 
+function isLedgerDocument(doc: Row): boolean {
+  const name = String(doc.original_filename ?? '');
+  const mime = String(doc.mime_type ?? '');
+  return (
+    /\.(csv|xlsx)$/i.test(name) ||
+    mime === 'text/csv' ||
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+}
+
 function isPdfDocument(doc: Row): boolean {
   return /\.pdf$/i.test(String(doc.original_filename ?? '')) || doc.mime_type === 'application/pdf';
 }
@@ -104,6 +115,178 @@ function imageContentType(doc: Row): string {
   if (name.endsWith('.png')) return 'image/png';
   if (name.endsWith('.webp')) return 'image/webp';
   return 'image/jpeg';
+}
+
+/**
+ * Persists a validated CSV/XLSX ledger into vendors, vendor_aliases, and payments.
+ * Reuses existing vendor_aliases so user merges/splits persist across re-imports.
+ */
+export async function importLedgerDocument(
+  env: Bindings,
+  auditId: string,
+  doc: Row,
+  options: {
+    sheetName?: string;
+    mapping?: Partial<LedgerColumnMapping>;
+    runId?: string;
+  } = {}
+) {
+  const object = await env.AUDITSHOCK_DOCS.get(doc.object_key);
+  if (!object) throw new Error('Ledger object is missing');
+  const rawBytes =
+    typeof object.arrayBuffer === 'function'
+      ? new Uint8Array(await object.arrayBuffer())
+      : new TextEncoder().encode(await object.text());
+
+  const preview = await previewLedgerImport({
+    filename: doc.original_filename,
+    mimeType: doc.mime_type,
+    bytes: rawBytes,
+    ...(options.sheetName ? { sheetName: options.sheetName } : {}),
+    ...(options.mapping ? { mapping: options.mapping } : {}),
+  });
+
+  if (preview.rejectedRows.length > 0) {
+    throw new Error(preview.rejectedRows[0]!.error);
+  }
+  const ledger = preview.rows;
+  if (!ledger.length) throw new Error('Ledger has no usable payments');
+  if (ledger.length > MAX_LEDGER_ROWS) throw new Error('Ledger exceeds 1000 payment limit');
+
+  const existingVendors = await rows(
+    env,
+    'SELECT id, normalized_name FROM vendors WHERE audit_id = ? ORDER BY id',
+    auditId
+  );
+  const existingAliases = await rows(
+    env,
+    'SELECT vendor_id, normalized_name FROM vendor_aliases WHERE audit_id = ?',
+    auditId
+  ).catch(() => [] as Row[]);
+
+  const vendorIds = new Map<string, string>();
+  for (const alias of existingAliases) {
+    if (alias.normalized_name && alias.vendor_id && !vendorIds.has(alias.normalized_name)) {
+      vendorIds.set(alias.normalized_name, alias.vendor_id);
+    }
+  }
+  for (const vendor of existingVendors) {
+    if (!vendorIds.has(vendor.normalized_name)) vendorIds.set(vendor.normalized_name, vendor.id);
+  }
+
+  const knownAliasNorms = new Set(existingAliases.map((a) => a.normalized_name));
+  const distinctVendorIds = new Set(existingVendors.map((v) => v.id));
+  for (const row of ledger) {
+    const existingId = vendorIds.get(row.normalizedVendorName);
+    if (existingId) {
+      distinctVendorIds.add(existingId);
+    } else {
+      distinctVendorIds.add(`new:${row.normalizedVendorName}`);
+    }
+  }
+  if (distinctVendorIds.size > MAX_AUDIT_VENDORS) {
+    throw new Error('Audit exceeds 200 vendor limit');
+  }
+
+  const otherPayments = await rows(
+    env,
+    'SELECT COUNT(*) AS count FROM payments WHERE audit_id = ? AND source_document_id <> ?',
+    auditId,
+    doc.id
+  );
+  if (Number(otherPayments[0]?.count ?? 0) + ledger.length > MAX_AUDIT_PAYMENTS) {
+    throw new Error('Audit exceeds 1000 payment limit');
+  }
+
+  const statements = [];
+  const paymentValues: any[][] = [];
+  const hasExplicitWorkOrClass = ledger.some((p) => p.workStartDate || p.workEndDate || p.classCode);
+
+  for (const [index, payment] of ledger.entries()) {
+    const normalized = payment.normalizedVendorName;
+    let vendorId = vendorIds.get(normalized);
+    if (!vendorId) {
+      vendorId = await id(`${auditId}:vendor:${normalized}`);
+      vendorIds.set(normalized, vendorId);
+      statements.push(
+        env.AUDITSHOCK_DB.prepare(
+          'INSERT OR IGNORE INTO vendors (id,audit_id,canonical_name,normalized_name) VALUES (?,?,?,?)'
+        ).bind(vendorId, auditId, payment.vendorName, normalized)
+      );
+    }
+    if (!knownAliasNorms.has(normalized)) {
+      knownAliasNorms.add(normalized);
+      statements.push(
+        env.AUDITSHOCK_DB.prepare(
+          "INSERT OR IGNORE INTO vendor_aliases (id,audit_id,vendor_id,raw_name,normalized_name,source) VALUES (?,?,?,?,?,'IMPORT_EXACT')"
+        ).bind(await id(`${auditId}:alias:${normalized}`), auditId, vendorId, payment.vendorName, normalized)
+      );
+    }
+
+    if (hasExplicitWorkOrClass) {
+      const workSource = payment.workStartDate && payment.workEndDate ? 'USER_BULK' : 'NONE';
+      paymentValues.push([
+        await id(`${doc.id}:payment:${index}`),
+        auditId,
+        vendorId,
+        doc.id,
+        payment.vendorName,
+        payment.amountCents,
+        payment.paymentDate ?? null,
+        payment.workStartDate ?? null,
+        payment.workEndDate ?? null,
+        workSource,
+        payment.memo ?? null,
+        payment.classCode ?? null,
+      ]);
+    } else {
+      paymentValues.push([
+        await id(`${doc.id}:payment:${index}`),
+        auditId,
+        vendorId,
+        doc.id,
+        payment.vendorName,
+        payment.amountCents,
+        payment.paymentDate ?? null,
+        payment.memo ?? null,
+      ]);
+    }
+  }
+
+  const chunkSize = hasExplicitWorkOrClass ? 6 : 10;
+  for (let offset = 0; offset < paymentValues.length; offset += chunkSize) {
+    const values = paymentValues.slice(offset, offset + chunkSize);
+    if (hasExplicitWorkOrClass) {
+      statements.push(
+        env.AUDITSHOCK_DB.prepare(
+          `INSERT OR IGNORE INTO payments (id,audit_id,vendor_id,source_document_id,source_vendor_name,amount_cents,payment_date,work_start_date,work_end_date,work_date_source,memo,vendor_class_code) VALUES ${values.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`
+        ).bind(...values.flat())
+      );
+    } else {
+      statements.push(
+        env.AUDITSHOCK_DB.prepare(
+          `INSERT OR IGNORE INTO payments (id,audit_id,vendor_id,source_document_id,source_vendor_name,amount_cents,payment_date,memo) VALUES ${values.map(() => '(?,?,?,?,?,?,?,?)').join(',')}`
+        ).bind(...values.flat())
+      );
+    }
+  }
+
+  await assertWorkflowCurrent(env, auditId, options.runId);
+  await env.AUDITSHOCK_DB.prepare('DELETE FROM payments WHERE source_document_id = ? AND audit_id = ?')
+    .bind(doc.id, auditId)
+    .run();
+  for (let offset = 0; offset < statements.length; offset += 100) {
+    await assertWorkflowCurrent(env, auditId, options.runId);
+    await env.AUDITSHOCK_DB.batch(statements.slice(offset, offset + 100));
+  }
+  await assertWorkflowCurrent(env, auditId, options.runId);
+  await env.AUDITSHOCK_DB.prepare(
+    "UPDATE documents SET document_type = 'vendor_ledger', processing_status = 'PROCESSED', review_error = NULL WHERE id = ?"
+  )
+    .bind(doc.id)
+    .run();
+
+  return preview;
 }
 
 async function upsertDocumentPage(
@@ -524,91 +707,12 @@ async function processImageWithClefAndClairic(
 export async function processDocument(env: Bindings, auditId: string, doc: Row, runId?: string) {
   await assertWorkflowCurrent(env, auditId, runId);
   if (doc.processing_status === 'PROCESSED' || doc.processing_status === 'NEEDS_REVIEW') return;
-  if (/\.csv$/i.test(doc.original_filename) || doc.mime_type === 'text/csv') {
-    const object = await env.AUDITSHOCK_DOCS.get(doc.object_key);
-    if (!object) throw new Error('Ledger object is missing');
-    const content = (await object.text()).replace(/^\uFEFF/, '');
-    const ledger = parseCsvLedger(content, ledgerMapping(content));
-    if (!ledger.length) throw new Error('Ledger has no usable payments');
-    if (ledger.length > MAX_LEDGER_ROWS) throw new Error('Ledger exceeds 1000 payment limit');
-    const normalizedNames = ledger.map((payment) =>
-      normalizeName(payment.vendorName).replace(/\s+/g, ' ').trim()
-    );
-    if (normalizedNames.some((name) => !name)) throw new Error('Ledger vendor has no usable business name');
-    const existingVendors = await rows(
-      env,
-      'SELECT id, normalized_name FROM vendors WHERE audit_id = ? ORDER BY id',
-      auditId
-    );
-    const vendorIds = new Map<string, string>();
-    for (const vendor of existingVendors) {
-      if (!vendorIds.has(vendor.normalized_name)) vendorIds.set(vendor.normalized_name, vendor.id);
-    }
-    if (new Set([...vendorIds.keys(), ...normalizedNames]).size > MAX_AUDIT_VENDORS) {
-      throw new Error('Audit exceeds 200 vendor limit');
-    }
-    const otherPayments = await rows(
-      env,
-      'SELECT COUNT(*) AS count FROM payments WHERE audit_id = ? AND source_document_id <> ?',
-      auditId,
-      doc.id
-    );
-    if (Number(otherPayments[0]?.count ?? 0) + ledger.length > MAX_AUDIT_PAYMENTS) {
-      throw new Error('Audit exceeds 1000 payment limit');
-    }
-    const statements = [];
-    const paymentValues: any[][] = [];
-    for (const [index, payment] of ledger.entries()) {
-      const normalized = normalizedNames[index]!;
-      let vendorId = vendorIds.get(normalized);
-      if (!vendorId) {
-        vendorId = await id(`${auditId}:vendor:${normalized}`);
-        vendorIds.set(normalized, vendorId);
-        statements.push(
-          env.AUDITSHOCK_DB.prepare(
-            'INSERT OR IGNORE INTO vendors (id,audit_id,canonical_name,normalized_name) VALUES (?,?,?,?)'
-          ).bind(vendorId, auditId, payment.vendorName, normalized)
-        );
-      }
-      paymentValues.push([
-        await id(`${doc.id}:payment:${index}`),
-        auditId,
-        vendorId,
-        doc.id,
-        payment.vendorName,
-        payment.amountCents,
-        normalizeDate(payment.paymentDate) ?? null,
-        payment.memo ?? null,
-      ]);
-    }
-    for (let offset = 0; offset < paymentValues.length; offset += 10) {
-      const values = paymentValues.slice(offset, offset + 10);
-      statements.push(
-        env.AUDITSHOCK_DB.prepare(
-          `INSERT OR IGNORE INTO payments (id,audit_id,vendor_id,source_document_id,source_vendor_name,amount_cents,payment_date,memo) VALUES ${values.map(() => '(?,?,?,?,?,?,?,?)').join(',')}`
-        ).bind(...values.flat())
-      );
-    }
-    // Remove only unfinished imports after all validation. Processed documents skip above.
-    await assertWorkflowCurrent(env, auditId, runId);
-    await env.AUDITSHOCK_DB.prepare('DELETE FROM payments WHERE source_document_id = ? AND audit_id = ?')
-      .bind(doc.id, auditId)
-      .run();
-    for (let offset = 0; offset < statements.length; offset += 100) {
-      await assertWorkflowCurrent(env, auditId, runId);
-      await env.AUDITSHOCK_DB.batch(statements.slice(offset, offset + 100));
-    }
-    await assertWorkflowCurrent(env, auditId, runId);
-    await env.AUDITSHOCK_DB.prepare(
-      "UPDATE documents SET document_type = 'vendor_ledger', processing_status = 'PROCESSED', review_error = NULL WHERE id = ?"
-    )
-      .bind(doc.id)
-      .run();
+
+  if (isLedgerDocument(doc)) {
+    await importLedgerDocument(env, auditId, doc, { ...(runId ? { runId } : {}) });
     return;
   }
 
-  // Native Cloudflare Workers AI visual/PDF extraction (Clairic + Clef) whenever raw media is present
-  // and no pre-converted text fixture was explicitly supplied.
   if (!doc.markdown_object_key && isPdfDocument(doc)) {
     await processPdfWithClairic(env, auditId, doc, runId);
     return;
@@ -618,7 +722,6 @@ export async function processDocument(env: Bindings, auditId: string, doc: Row, 
     return;
   }
 
-  // Text/Markdown fallback path (retained for .txt/.md files and benchmark comparison).
   const markdownKey =
     doc.markdown_object_key ??
     (await convertToMarkdown(env, auditId, doc.id, doc.object_key, doc.original_filename));
@@ -723,6 +826,9 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
   const vendors = (await rows(env, 'SELECT * FROM vendors WHERE audit_id = ?', auditId)).filter((vendor) =>
     payments.some((payment) => payment.vendor_id === vendor.id)
   );
+  const aliases = await rows(env, 'SELECT * FROM vendor_aliases WHERE audit_id = ?', auditId).catch(
+    () => [] as Row[]
+  );
   const coverage = await rows(
     env,
     "SELECT c.*, m.vendor_id FROM coverage_records c JOIN vendor_matches m ON m.coverage_record_id = c.id WHERE c.audit_id = ? AND m.audit_id = ? AND m.status = 'CONFIRMED' AND c.review_status = 'CONFIRMED' AND c.wc_coverage_indicated = 1 AND c.wc_section_present = 1",
@@ -730,31 +836,21 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
     auditId
   );
   const candidates = await rows(env, 'SELECT * FROM coverage_records WHERE audit_id = ?', auditId);
-  for (const vendor of vendors) {
-    for (const candidate of candidates) {
-      if (!vendor.normalized_name || vendor.normalized_name !== candidate.normalized_named_insured) continue;
-      const existing = await rows(
-        env,
-        'SELECT id FROM vendor_matches WHERE audit_id = ? AND vendor_id = ? AND coverage_record_id = ?',
-        auditId,
-        vendor.id,
-        candidate.id
-      );
-      if (existing.length) continue;
-      await env.AUDITSHOCK_DB.prepare(
-        'INSERT OR IGNORE INTO vendor_matches (id,audit_id,vendor_id,coverage_record_id,deterministic_score,status,reason_json) VALUES (?,?,?,?,1,?,?)'
-      )
-        .bind(
-          await id(`${auditId}:match:${vendor.id}:${candidate.id}`),
-          auditId,
-          vendor.id,
-          candidate.id,
-          'NEEDS_REVIEW',
-          JSON.stringify({ rule: 'NORMALIZED_NAME_EQUAL', requiresHumanConfirmation: true })
-        )
-        .run();
-    }
-  }
+
+  await suggestCandidateVendorMatches(
+    env,
+    auditId,
+    vendors as any,
+    aliases as any,
+    candidates as any
+  );
+
+  const candidateMatches = await rows(
+    env,
+    "SELECT vendor_id, coverage_record_id FROM vendor_matches WHERE audit_id = ? AND status = 'NEEDS_REVIEW'",
+    auditId
+  ).catch(() => [] as Row[]);
+
   const pending = await rows(
     env,
     "SELECT id FROM documents WHERE audit_id = ? AND processing_status <> 'PROCESSED'",
@@ -767,14 +863,13 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
   const start = normalizeDate(audit.policy_period_start),
     end = normalizeDate(audit.policy_period_end);
   const validPolicyPeriod = Boolean(start && end && start <= end);
+  const hasRate = Number.isSafeInteger(audit.wc_rate_micros_per_100) && audit.wc_rate_micros_per_100 >= 0;
   const assumptionsReady = Boolean(
-    audit.assumptions_confirmed_at &&
-      audit.exposure_basis === 'FULL_VENDOR_PAYMENTS' &&
-      Number.isSafeInteger(audit.wc_rate_micros_per_100) &&
-      audit.wc_rate_micros_per_100 >= 0
+    audit.assumptions_confirmed_at && audit.exposure_basis === 'FULL_VENDOR_PAYMENTS' && hasRate
   );
   let needsInput = !payments.length || !validPolicyPeriod || !assumptionsReady || reviewRequired;
   const statements = [];
+
   for (const vendor of vendors) {
     const ranges = coverage
       .filter(
@@ -785,35 +880,86 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
           c.effective_date <= c.expiration_date
       )
       .map((c) => ({ start: c.effective_date, end: c.expiration_date }));
-    const evaluated = payments
-      .filter((p) => p.vendor_id === vendor.id)
-      .map((payment) => {
-        const workStart = normalizeDate(payment.work_start_date),
-          workEnd = normalizeDate(payment.work_end_date);
-        if (!workStart || !workEnd || workStart > workEnd) {
-          needsInput = true;
-          return { amountCents: payment.amount_cents, coverageStatus: 'WORK_DATE_UNKNOWN' };
-        }
-        if (!validPolicyPeriod) {
-          needsInput = true;
-          return { amountCents: payment.amount_cents, coverageStatus: 'WORK_DATE_UNKNOWN' };
-        }
-        if (workEnd < start! || workStart > end!) {
-          return {
-            amountCents: payment.amount_cents,
-            coverageStatus: 'OUTSIDE_AUDIT_PERIOD',
-            userExcluded: true,
-          };
-        }
-        if (workStart < start! || workEnd > end!) {
-          needsInput = true;
-          return { amountCents: payment.amount_cents, coverageStatus: 'SPANS_POLICY_BOUNDARY' };
-        }
+
+    const vendorPayments = payments.filter((p) => p.vendor_id === vendor.id);
+    let usedPaymentDateProxyCount = 0;
+
+    const evaluated = vendorPayments.map((payment) => {
+      const workStart = normalizeDate(payment.work_start_date),
+        workEnd = normalizeDate(payment.work_end_date);
+      if (!workStart || !workEnd || workStart > workEnd) {
+        needsInput = true;
+        return { amountCents: payment.amount_cents, coverageStatus: 'WORK_DATE_UNKNOWN' };
+      }
+      if (!validPolicyPeriod) {
+        needsInput = true;
+        return { amountCents: payment.amount_cents, coverageStatus: 'WORK_DATE_UNKNOWN' };
+      }
+      if (workEnd < start! || workStart > end!) {
         return {
           amountCents: payment.amount_cents,
-          coverageStatus: determineCoverageStatus({ start: workStart, end: workEnd }, ranges),
+          coverageStatus: 'OUTSIDE_AUDIT_PERIOD',
+          userExcluded: true,
         };
-      });
+      }
+      if (workStart < start! || workEnd > end!) {
+        needsInput = true;
+        return { amountCents: payment.amount_cents, coverageStatus: 'SPANS_POLICY_BOUNDARY' };
+      }
+      return {
+        amountCents: payment.amount_cents,
+        coverageStatus: determineCoverageStatus({ start: workStart, end: workEnd }, ranges),
+      };
+    });
+
+    // Tier 1 (PRELIMINARY_PROXY): Fast screening view using confirmed work dates when available
+    // and falling back strictly to payment_date as an explicitly badged unverified proxy.
+    const preliminaryPayments = vendorPayments.map((payment) => {
+      const workStart = normalizeDate(payment.work_start_date),
+        workEnd = normalizeDate(payment.work_end_date);
+      const payDate = normalizeDate(payment.payment_date);
+      const hasWorkDates = Boolean(workStart && workEnd && workStart <= workEnd);
+      const effStart = hasWorkDates ? workStart! : payDate;
+      const effEnd = hasWorkDates ? workEnd! : payDate;
+      if (!hasWorkDates && payDate) usedPaymentDateProxyCount++;
+
+      if (validPolicyPeriod && effStart && effEnd && (effEnd < start! || effStart > end!)) {
+        return {
+          amountCents: payment.amount_cents,
+          coverageStatus: 'OUTSIDE_AUDIT_PERIOD',
+          userExcluded: true,
+        };
+      }
+      if (!effStart || !effEnd) {
+        return { amountCents: payment.amount_cents, coverageStatus: 'WORK_DATE_UNKNOWN' };
+      }
+      return {
+        amountCents: payment.amount_cents,
+        coverageStatus: determineCoverageStatus({ start: effStart, end: effEnd }, ranges),
+      };
+    });
+
+    const prelimCalc = calculatePotentialExposure(preliminaryPayments, {
+      basis: 'FULL_VENDOR_PAYMENTS',
+      wcRateMicrosPer100: hasRate ? audit.wc_rate_micros_per_100 : 0,
+    });
+    const candidateCoverageCount = candidateMatches.filter((m) => m.vendor_id === vendor.id).length;
+    const preliminaryEstimate = {
+      tier: 'PRELIMINARY_PROXY' as const,
+      unverified: true,
+      totalExposureCents: prelimCalc.totalExposureCents,
+      estimatedPremiumImpactCents: hasRate ? prelimCalc.estimatedPremiumImpactCents : null,
+      usedPaymentDateProxyCount,
+      candidateCoverageCount,
+      assumptions: [
+        'FULL_VENDOR_PAYMENTS',
+        ...(usedPaymentDateProxyCount > 0 ? ['PAYMENT_DATE_PROXY_UNVERIFIED'] : []),
+        ...(reviewRequired ? ['UNCONFIRMED_DOCUMENTS_PENDING'] : []),
+        ...(!assumptionsReady ? ['ASSUMPTIONS_UNCONFIRMED'] : []),
+      ],
+    };
+
+    // Tier 2 (VERIFIED): Dispute-ready calculation requiring confirmed dates, policy, rate, and review.
     const allDatesResolved = evaluated.every(
       (p) => p.coverageStatus !== 'WORK_DATE_UNKNOWN' && p.coverageStatus !== 'SPANS_POLICY_BOUNDARY'
     );
@@ -824,6 +970,7 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
             wcRateMicrosPer100: audit.wc_rate_micros_per_100,
           })
         : null;
+
     const status =
       evaluated.length > 0 && evaluated.every((p) => p.coverageStatus === 'OUTSIDE_AUDIT_PERIOD')
         ? 'OUTSIDE_AUDIT_PERIOD'
@@ -840,6 +987,7 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
               : ranges.length
                 ? 'DOCUMENTATION_GAP'
                 : 'NO_MATCHING_COI';
+
     statements.push(
       env.AUDITSHOCK_DB.prepare(
         `INSERT INTO findings (id,audit_id,vendor_id,kind,severity,amount_cents,data_json) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM audits WHERE id = ? AND (? IS NULL OR (workflow_id = ? AND status = 'PROCESSING'))) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,severity=excluded.severity,amount_cents=excluded.amount_cents,data_json=excluded.data_json`
@@ -851,8 +999,10 @@ export async function analyzeAudit(env: Bindings, auditId: string, runId?: strin
         status === 'DOCUMENTED_FOR_PERIOD' || status === 'OUTSIDE_AUDIT_PERIOD' ? 'INFO' : 'WARNING',
         estimate?.totalExposureCents ?? null,
         JSON.stringify({
+          tier: estimate ? 'VERIFIED' : 'PRELIMINARY_PROXY',
           payments: evaluated,
           estimate,
+          preliminaryEstimate,
           assumptionsConfirmed: assumptionsReady,
           reviewRequired,
         }),
