@@ -7,7 +7,11 @@ import {
   type MultiRateWaterfallResult,
   type PolicyModifierInput,
 } from '../rules/exposure';
-import { resolveApplicableRule } from '../rules/registry';
+import {
+  getJurisdictionProfile,
+  resolveApplicableRule,
+  type JurisdictionProfile,
+} from '../rules/registry';
 
 export type ForensicFindingCategory =
   | 'MISSING_COI'
@@ -117,10 +121,12 @@ export interface CarrierReconstructionSummary {
 
 export interface ForensicReport {
   jurisdiction: string;
+  jurisdictionProfile: JurisdictionProfile | null;
   ruleStatus: {
     primaryRuleId: string | null;
     supported: boolean;
     limitationsNotice: string;
+    caveats: string[];
   };
   reconstruction: CarrierReconstructionSummary;
   findings: ForensicFinding[];
@@ -166,13 +172,15 @@ export function rankRecoveryActions(findings: ForensicFinding[]): {
 
 /**
  * Deterministic forensic engine:
- * - Resolves approved jurisdiction rules (abstaining cleanly for unsupported states/rules).
+ * - Resolves approved US jurisdiction rules (47 private-market states: 36 NCCI + 11 Independent Bureaus;
+ *   explicitly abstains on the 4 monopolistic state-fund states ND/OH/WA/WY).
  * - Reconstructs carrier charge lines and compares billed vs. reconstructed totals.
  * - Flags bill math mismatches, duplicate carrier charges, rate mismatches, out-of-period charges,
  *   missing COIs, coverage gaps, policy boundary work, unconfirmed dates, and ambiguous aliases.
  */
 export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
   const jurisdiction = (input.audit.jurisdiction ?? 'SC').trim().toUpperCase();
+  const jurisdictionProfile = getJurisdictionProfile(jurisdiction);
   const policyStart = isIsoDate(input.audit.policy_period_start)
     ? input.audit.policy_period_start
     : null;
@@ -199,7 +207,9 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
     });
   }
 
-  const resolveRateForClass = (classCode: string | null | undefined): { rate: number | null; source: string } => {
+  const resolveRateForClass = (
+    classCode: string | null | undefined
+  ): { rate: number | null; source: string } => {
     const key = (classCode ?? '').trim().toUpperCase();
     if (key && rateByClass.has(key)) {
       return { rate: rateByClass.get(key)!.rate, source: `CLASS_RATE_${key}` };
@@ -218,10 +228,16 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
       severity: 'HIGH',
       vendor_id: null,
       vendor_name: null,
-      title: `Unsupported jurisdiction or rule (${jurisdiction})`,
+      title: `Unsupported jurisdiction or rule (${jurisdictionProfile ? `${jurisdictionProfile.name} / ${jurisdiction}` : jurisdiction})`,
       evidence_refs: [],
       rule_id: 'UNSUPPORTED_RULE_NEEDS_REVIEW',
-      calculation_trace: { jurisdiction, policyStart, reason: primaryRuleRes.reason },
+      calculation_trace: {
+        jurisdiction,
+        regime: jurisdictionProfile?.regime ?? 'UNKNOWN',
+        bureau: jurisdictionProfile?.bureauAcronym ?? null,
+        policyStart,
+        reason: primaryRuleRes.reason,
+      },
       impact_cents: null,
       effort: 'HIGH',
       assumptions: ['RULE_ABSTENTION'],
@@ -268,7 +284,6 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
       excerpt: line.raw_label,
     };
 
-    // 1a. Duplicate carrier charge detection
     const dupSignature = [
       line.vendor_id ?? normalizeName(line.raw_label),
       classKey,
@@ -307,7 +322,6 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
       seenCarrierSignatures.set(dupSignature, line.id);
     }
 
-    // 1b. Line arithmetic discrepancy
     if (
       line.billed_rate_micros_per_100 !== null &&
       line.billed_rate_micros_per_100 !== undefined &&
@@ -345,7 +359,6 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
       }
     }
 
-    // 1c. Rate mismatch vs. confirmed policy class schedule
     if (
       scheduledRate &&
       line.billed_rate_micros_per_100 !== null &&
@@ -385,7 +398,6 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
       });
     }
 
-    // 1d. Out-of-period carrier charge
     if (
       validPolicyPeriod &&
       isIsoDate(line.work_start_date) &&
@@ -479,17 +491,21 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
     }
 
     const vendorTier: 'VERIFIED' | 'PRELIMINARY_PROXY' =
-      missingWorkDateCount === 0 && Boolean(input.audit.assumptions_confirmed_at)
+      missingWorkDateCount === 0 && Boolean(input.audit.assumptions_confirmed_at) && primaryRuleRes.supported
         ? 'VERIFIED'
         : 'PRELIMINARY_PROXY';
 
     if (uncoveredExposureCents > 0) {
       const impact =
-        vendorRate !== null
+        primaryRuleRes.supported && vendorRate !== null
           ? calculateManualPremiumCents(uncoveredExposureCents, vendorRate)
           : null;
       const category: ForensicFindingCategory =
         partialGapCount > 0 && missingCoiCount === 0 ? 'COVERAGE_GAP' : 'MISSING_COI';
+      const proofHint =
+        jurisdiction === 'NY'
+          ? 'NY Form C-105.2, U-26.3, SI-12, or CE-200 exemption (not ACORD 25)'
+          : 'Workers Compensation COI';
       findings.push({
         id: `vendor:${category.toLowerCase()}:${vendor.id}`,
         tier: vendorTier,
@@ -500,7 +516,7 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
         title:
           category === 'COVERAGE_GAP'
             ? `Coverage date gap for ${vendor.canonical_name}`
-            : `Missing confirmed WC COI for ${vendor.canonical_name}`,
+            : `Missing confirmed WC proof for ${vendor.canonical_name}`,
         evidence_refs: vendorPayments.slice(0, 5).map((p) => ({
           document_id: p.source_document_id,
           row_id: p.id,
@@ -522,14 +538,14 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
         ],
         next_action:
           category === 'COVERAGE_GAP'
-            ? `Request renewal or prior-term WC COI from ${vendor.canonical_name} covering the uncovered work dates.`
-            : `Request a Workers Compensation COI from ${vendor.canonical_name} covering the audit period.`,
+            ? `Request renewal or prior-term ${proofHint} from ${vendor.canonical_name} covering the uncovered work dates.`
+            : `Request a ${proofHint} from ${vendor.canonical_name} covering the audit period.`,
       });
     }
 
     if (boundaryExposureCents > 0) {
       const impact =
-        vendorRate !== null
+        primaryRuleRes.supported && vendorRate !== null
           ? calculateManualPremiumCents(boundaryExposureCents, vendorRate)
           : null;
       findings.push({
@@ -590,7 +606,7 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
         rule_id: primaryRuleId,
         calculation_trace: { candidate_match_count: vendorPendingMatches.length },
         impact_cents:
-          uncoveredExposureCents > 0 && vendorRate !== null
+          primaryRuleRes.supported && uncoveredExposureCents > 0 && vendorRate !== null
             ? calculateManualPremiumCents(uncoveredExposureCents, vendorRate)
             : null,
         effort: 'LOW',
@@ -625,12 +641,14 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
 
   return {
     jurisdiction,
+    jurisdictionProfile,
     ruleStatus: {
       primaryRuleId: primaryRuleRes.supported ? primaryRuleRes.rule.id : null,
       supported: primaryRuleRes.supported,
       limitationsNotice: primaryRuleRes.supported
         ? primaryRuleRes.rule.limitations_notice
         : primaryRuleRes.reason,
+      caveats: jurisdictionProfile?.caveats ?? [],
     },
     reconstruction: {
       carrierBilledExposureCents,
@@ -647,13 +665,9 @@ export function buildForensicReport(input: ForensicAuditInput): ForensicReport {
 }
 
 export interface RecoveryScenarioInput {
-  /** Hypothetically assume valid WC COIs are obtained for these vendor IDs. */
   assumedCoveredVendorIds?: string[] | undefined;
-  /** Hypothetically remove these carrier charge line IDs (e.g., duplicates or out-of-period). */
   removedCarrierLineIds?: string[] | undefined;
-  /** Hypothetically apply class-code rate overrides (classCode -> rateMicrosPer100). */
   overrideRatesByClass?: Record<string, number> | undefined;
-  /** Conditional labor-portion scenario percentages (0–100) by vendorId (DRAFT rule — hypothetical only). */
   conditionalLaborPercentByVendor?: Record<string, number> | undefined;
 }
 
@@ -669,11 +683,6 @@ export interface RecoveryScenarioResult {
   assumptions: string[];
 }
 
-/**
- * Non-overlap hypothetical scenario engine.
- * Recomputes totals directly from underlying payments and carrier charge lines without
- * mutating database state — preventing double-counting across overlapping findings.
- */
 export function evaluateRecoveryScenario(
   baseInput: ForensicAuditInput,
   scenario: RecoveryScenarioInput

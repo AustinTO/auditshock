@@ -12,18 +12,18 @@ import {
 } from '../src/ai/worksheet';
 import { MODEL_DEEPSEEK_V41_FLASH } from '../src/ai/workers-ai';
 
-describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Worksheet & Forensics', () => {
-  it('resolves APPROVED SC rules and safely abstains on unsupported states or DRAFT modes', () => {
+describe('Sprint 3: US Static Rule Registry, Multi-Rate Waterfall, DeepSeek Worksheet & Forensics', () => {
+  it('resolves APPROVED SC/US rules and safely abstains on monopolistic states or DRAFT modes', () => {
     const scApproved = resolveApplicableRule('SC', '2025-01-01', 'FULL_VENDOR_PAYMENTS');
     expect(scApproved.supported).toBe(true);
     if (scApproved.supported) {
       expect(scApproved.rule.id).toBe('sc-uninsured-sub-full-payment-v1');
     }
 
-    const unsupportedState = resolveApplicableRule('TX', '2025-01-01', 'FULL_VENDOR_PAYMENTS');
-    expect(unsupportedState.supported).toBe(false);
-    if (!unsupportedState.supported) {
-      expect(unsupportedState.code).toBe('UNSUPPORTED_RULE_NEEDS_REVIEW');
+    const monopolisticState = resolveApplicableRule('WA', '2025-01-01', 'FULL_VENDOR_PAYMENTS');
+    expect(monopolisticState.supported).toBe(false);
+    if (!monopolisticState.supported) {
+      expect(monopolisticState.code).toBe('UNSUPPORTED_RULE_NEEDS_REVIEW');
     }
 
     const draftMode = resolveApplicableRule('SC', '2025-01-01', 'CONDITIONAL_LABOR_MATERIAL_SCENARIO');
@@ -31,12 +31,6 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
   });
 
   it('computes multi-class manual premium and ordered modifier waterfall with exact BigInt cents', () => {
-    // Roofing 5551: $20,000.00 @ $12.50/$100 = $2,500.00 (250_000 cents)
-    // Electrical 5190: $10,000.00 @ $3.25/$100 = $325.00 (32_500 cents)
-    // Manual total = $2,825.00 (282_500 cents)
-    // EMR 1.12 -> 282_500 * 1.12 = 316_400 cents ($3,164.00)
-    // Schedule credit 0.90 -> 316_400 * 0.90 = 284_760 cents ($2,847.60)
-    // Expense constant +$200.00 -> 304_760 cents ($3,047.60)
     const waterfall = calculateMultiRateWaterfall(
       [
         { classCode: '5551', exposureCents: 2_000_000, rateMicrosPer100: 12_500_000 },
@@ -81,7 +75,7 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
           id: 'p1',
           vendor_id: 'v-roof',
           source_document_id: 'doc-ledger',
-          amount_cents: 1_000_000, // $10,000
+          amount_cents: 1_000_000,
           work_start_date: '2025-05-01',
           work_end_date: '2025-05-31',
           vendor_class_code: '5551',
@@ -90,7 +84,7 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
           id: 'p2',
           vendor_id: 'v-elec',
           source_document_id: 'doc-ledger',
-          amount_cents: 500_000, // $5,000
+          amount_cents: 500_000,
           work_start_date: '2025-06-01',
           work_end_date: '2025-06-30',
           vendor_class_code: '5190',
@@ -112,8 +106,8 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
           work_start_date: '2025-05-01',
           work_end_date: '2025-05-31',
           billed_exposure_cents: 1_000_000,
-          billed_rate_micros_per_100: 12_000_000, // Rate mismatch ($12 vs $10 policy rate -> +$200 overcharge)
-          billed_premium_cents: 130_000, // Math mismatch ($1,300 billed vs $1,200 at $12 rate -> +$100 math delta)
+          billed_rate_micros_per_100: 12_000_000,
+          billed_premium_cents: 130_000,
           review_status: 'CONFIRMED',
         },
         {
@@ -123,7 +117,7 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
           class_code: '5551',
           work_start_date: '2025-05-01',
           work_end_date: '2025-05-31',
-          billed_exposure_cents: 1_000_000, // Duplicate charge!
+          billed_exposure_cents: 1_000_000,
           billed_rate_micros_per_100: 10_000_000,
           billed_premium_cents: 100_000,
           review_status: 'CONFIRMED',
@@ -134,7 +128,7 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
           raw_label: 'Bright Electric Inc (Prior Year)',
           class_code: '5190',
           work_start_date: '2024-11-01',
-          work_end_date: '2024-11-30', // Out of period!
+          work_end_date: '2024-11-30',
           billed_exposure_cents: 500_000,
           billed_rate_micros_per_100: 4_000_000,
           billed_premium_cents: 20_000,
@@ -151,13 +145,9 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
     expect(categories).toContain('OUT_OF_PERIOD_CHARGE');
     expect(categories).toContain('MISSING_COI');
 
-    // Ranked recovery actions must be sorted descending by dollar impact
     const impacts = report.rankedRecoveryActions.map((f) => f.impact_cents!);
     expect(impacts).toEqual([...impacts].sort((a, b) => b - a));
 
-    // Non-overlap scenario: removing duplicate line cl-2 AND obtaining COI for v-roof
-    // must NOT double-count v-roof's removal on carrier premium (carrier baseline = $1,200 + $1,000 + $200 = $2,400;
-    // after removing v-roof entirely, only cl-3 ($200) remains -> delta = $2,200 exact, NOT $2,200 + $1,000!)
     const scenario = evaluateRecoveryScenario(baseInput, {
       assumedCoveredVendorIds: ['v-roof'],
       removedCarrierLineIds: ['cl-2'],
@@ -166,8 +156,8 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
     expect(scenario.baselineCarrierPremiumCents).toBe(240_000);
     expect(scenario.scenarioCarrierPremiumCents).toBe(20_000);
     expect(scenario.carrierPremiumDeltaCents).toBe(220_000);
-    expect(scenario.baselineLedgerPremiumCents).toBe(120_000); // $1,000 roof + $200 elec
-    expect(scenario.scenarioLedgerPremiumCents).toBe(20_000); // only $200 elec left
+    expect(scenario.baselineLedgerPremiumCents).toBe(120_000);
+    expect(scenario.scenarioLedgerPremiumCents).toBe(20_000);
     expect(scenario.ledgerPremiumDeltaCents).toBe(100_000);
   });
 
@@ -188,7 +178,7 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
                   class_code: '5551',
                   billed_exposure_cents: 1_000_000,
                   billed_rate_micros_per_100: 10_000_000,
-                  billed_premium_cents: 150_000, // Deliberately wrong vs $1,000.00 (100_000c)
+                  billed_premium_cents: 150_000,
                 },
               ],
               modifiers: [],
@@ -218,8 +208,6 @@ describe('Sprint 3: SC Static Rule Registry, Multi-Rate Waterfall, DeepSeek Work
     expect(extraction.charge_lines).toHaveLength(1);
     expect(validation.lineMathDiscrepancies).toHaveLength(1);
     expect(validation.lineMathDiscrepancies[0]!.deltaCents).toBe(50_000);
-
-    // Direct helper test
     expect(validateWorksheetExtractionMath(extraction).reconstructedLineExposureCents).toBe(1_000_000);
   });
 });

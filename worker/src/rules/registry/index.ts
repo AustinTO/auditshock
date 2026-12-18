@@ -1,20 +1,48 @@
 import { SC_RULES, type DomainRuleRecord, type RuleCalculationMode } from './sc';
+import {
+  US_JURISDICTIONS,
+  buildRulesForJurisdiction,
+  getJurisdictionProfile,
+  type JurisdictionProfile,
+  type JurisdictionRegime,
+} from './us';
 
-const ALL_RULES: readonly DomainRuleRecord[] = [...SC_RULES];
+const RULES_BY_JURISDICTION = new Map<string, readonly DomainRuleRecord[]>();
+for (const profile of US_JURISDICTIONS) {
+  if (profile.code === 'SC') {
+    RULES_BY_JURISDICTION.set('SC', SC_RULES);
+  } else if (profile.supported) {
+    RULES_BY_JURISDICTION.set(profile.code, buildRulesForJurisdiction(profile));
+  }
+}
 
 export type RuleResolution =
-  | { supported: true; rule: DomainRuleRecord }
-  | { supported: false; code: 'UNSUPPORTED_RULE_NEEDS_REVIEW'; reason: string };
+  | { supported: true; rule: DomainRuleRecord; profile: JurisdictionProfile }
+  | {
+      supported: false;
+      code: 'UNSUPPORTED_RULE_NEEDS_REVIEW';
+      reason: string;
+      profile: JurisdictionProfile | null;
+    };
+
+export function listSupportedJurisdictions(): JurisdictionProfile[] {
+  return US_JURISDICTIONS.filter((j) => j.supported);
+}
+
+export function listAllJurisdictions(): readonly JurisdictionProfile[] {
+  return US_JURISDICTIONS;
+}
 
 export function listJurisdictionRules(jurisdiction: string): DomainRuleRecord[] {
   const code = jurisdiction.trim().toUpperCase();
-  return ALL_RULES.filter((rule) => rule.jurisdiction === code);
+  return [...(RULES_BY_JURISDICTION.get(code) ?? [])];
 }
 
 /**
- * Resolves an APPROVED, effective-dated rule record for the requested jurisdiction,
- * reference date, and calculation mode. Unsupported jurisdictions, out-of-range dates,
- * or unapproved (DRAFT/DEPRECATED) rules explicitly abstain with UNSUPPORTED_RULE_NEEDS_REVIEW.
+ * Resolves an APPROVED, effective-dated rule record for any of the 47 supported US private-market
+ * jurisdictions (36 NCCI + 11 Independent Rating Bureaus).
+ * Explicitly abstains (`UNSUPPORTED_RULE_NEEDS_REVIEW`) for the 4 monopolistic state-fund states
+ * (ND, OH, WA, WY), unknown jurisdictions, out-of-range effective dates, or DRAFT/DEPRECATED rules.
  */
 export function resolveApplicableRule(
   jurisdiction: string | null | undefined,
@@ -26,25 +54,40 @@ export function resolveApplicableRule(
     return {
       supported: false,
       code: 'UNSUPPORTED_RULE_NEEDS_REVIEW',
-      reason: 'Audit jurisdiction is not set. Select a supported jurisdiction (SC) before relying on rule calculations.',
+      reason: 'Audit jurisdiction is not set. Select a US state before relying on rule calculations.',
+      profile: null,
     };
   }
 
-  const matchingJurisdiction = ALL_RULES.filter((r) => r.jurisdiction === code);
-  if (!matchingJurisdiction.length) {
+  const profile = getJurisdictionProfile(code);
+  if (!profile) {
     return {
       supported: false,
       code: 'UNSUPPORTED_RULE_NEEDS_REVIEW',
-      reason: `Jurisdiction "${code}" does not have an approved AuditShock rule registry yet. Only South Carolina (SC) is currently supported.`,
+      reason: `Jurisdiction "${code}" is not a recognized US jurisdiction in the AuditShock rule registry.`,
+      profile: null,
     };
   }
 
-  const matchingMode = matchingJurisdiction.filter((r) => r.calculation_mode === mode);
+  if (!profile.supported || profile.regime === 'MONOPOLISTIC_STATE_FUND') {
+    return {
+      supported: false,
+      code: 'UNSUPPORTED_RULE_NEEDS_REVIEW',
+      reason:
+        profile.caveats[0] ||
+        `${profile.name} (${profile.code}) is a monopolistic state-fund jurisdiction (${profile.bureauAcronym}). Private-market commercial WC audit reconstruction is not supported.`,
+      profile,
+    };
+  }
+
+  const rules = RULES_BY_JURISDICTION.get(code) ?? [];
+  const matchingMode = rules.filter((r) => r.calculation_mode === mode);
   if (!matchingMode.length) {
     return {
       supported: false,
       code: 'UNSUPPORTED_RULE_NEEDS_REVIEW',
-      reason: `Calculation mode "${mode}" has no registered rule for ${code}.`,
+      reason: `Calculation mode "${mode}" has no registered rule for ${profile.name} (${code}).`,
+      profile,
     };
   }
 
@@ -53,12 +96,13 @@ export function resolveApplicableRule(
     return {
       supported: false,
       code: 'UNSUPPORTED_RULE_NEEDS_REVIEW',
-      reason: `Rule for ${code} / ${mode} is not APPROVED for production calculation (requires professional review).`,
+      reason: `Rule for ${profile.name} (${code}) / ${mode} is not APPROVED for production calculation (requires professional review).`,
+      profile,
     };
   }
 
   if (!policyStartDate) {
-    return { supported: true, rule: approved[0]! };
+    return { supported: true, rule: approved[0]!, profile };
   }
 
   const effective = approved.find(
@@ -70,11 +114,13 @@ export function resolveApplicableRule(
     return {
       supported: false,
       code: 'UNSUPPORTED_RULE_NEEDS_REVIEW',
-      reason: `No approved ${code} rule is effective for policy start date ${policyStartDate}.`,
+      reason: `No approved ${profile.name} (${code}) rule is effective for policy start date ${policyStartDate}.`,
+      profile,
     };
   }
 
-  return { supported: true, rule: effective };
+  return { supported: true, rule: effective, profile };
 }
 
-export type { DomainRuleRecord, RuleCalculationMode };
+export { US_JURISDICTIONS, getJurisdictionProfile };
+export type { DomainRuleRecord, RuleCalculationMode, JurisdictionProfile, JurisdictionRegime };

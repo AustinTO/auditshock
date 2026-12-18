@@ -156,12 +156,20 @@ export async function buildAuditSummaryPdf(
     }
   };
 
+  const jp = input.report.jurisdictionProfile;
+  const jurisdictionLabel = jp
+    ? `${jp.name} (${jp.code}) - ${jp.bureauAcronym} [${jp.regime}]`
+    : input.report.jurisdiction;
+
   drawHeading(`AUDITSHOCK EVIDENCE PACKET: ${input.auditName}`, 16);
   drawText(
-    `Jurisdiction: ${input.report.jurisdiction} | Policy Period: ${input.forensicInput.audit.policy_period_start ?? 'Unset'} to ${input.forensicInput.audit.policy_period_end ?? 'Unset'} | Rule: ${input.report.ruleStatus.primaryRuleId ?? 'UNSUPPORTED_RULE_NEEDS_REVIEW'}`,
+    `Jurisdiction: ${jurisdictionLabel} | Policy Period: ${input.forensicInput.audit.policy_period_start ?? 'Unset'} to ${input.forensicInput.audit.policy_period_end ?? 'Unset'}`,
     { size: 9 }
   );
-  drawText(`Generated: ${input.generatedAtIso}`, { size: 9 });
+  drawText(
+    `Primary Rule: ${input.report.ruleStatus.primaryRuleId ?? 'UNSUPPORTED_RULE_NEEDS_REVIEW'} | Generated: ${input.generatedAtIso}`,
+    { size: 9 }
+  );
   y -= 4;
 
   drawHeading('1. Executive Exposure & Carrier Reconstruction Summary');
@@ -219,7 +227,13 @@ export async function buildAuditSummaryPdf(
     }
   }
 
-  drawHeading('5. Limitations & Professional Review Notice');
+  drawHeading('5. Jurisdiction Notes, Limitations & Professional Review Notice');
+  if (jp) {
+    drawText(`Rating Bureau / Authority: ${jp.bureauName} (${jp.bureauUrl})`, { size: 9, bold: true });
+  }
+  for (const caveat of input.report.ruleStatus.caveats) {
+    drawText(`* ${caveat}`, { size: 9, indent: 8 });
+  }
   drawText(input.report.ruleStatus.limitationsNotice, { size: 9 });
   drawText(
     'This packet organizes documentary records and deterministic calculations under user-entered assumptions. It is not legal advice, does not independently establish insurance coverage, and is never auto-submitted to any insurance carrier.',
