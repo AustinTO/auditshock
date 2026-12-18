@@ -135,6 +135,17 @@ class ApiClient extends ChangeNotifier {
     await _dio.patch('/audits/$auditId/payments/$paymentId', data: values);
   }
 
+  Future<int> bulkConfirmWorkDates(
+    String auditId,
+    Map<String, dynamic> values,
+  ) async {
+    final response = await _dio.post(
+      '/audits/$auditId/payments/bulk-work-dates',
+      data: values,
+    );
+    return (response.data['updated_count'] as num?)?.toInt() ?? 0;
+  }
+
   Future<void> reviewCoverage(
     String auditId,
     String coverageId,
@@ -165,6 +176,16 @@ class ApiClient extends ChangeNotifier {
     return response.data!;
   }
 
+  Future<List<dynamic>> getDocumentPages(
+    String auditId,
+    String documentId,
+  ) async {
+    final response = await _dio.get(
+      '/audits/$auditId/documents/$documentId/pages',
+    );
+    return response.data['pages'] as List<dynamic>;
+  }
+
   Future<void> confirmDocument(String auditId, String documentId) async {
     await _dio.post(
       '/audits/$auditId/documents/$documentId/confirm',
@@ -183,6 +204,16 @@ class ApiClient extends ChangeNotifier {
 
   Future<Map<String, dynamic>> getAuditResults(String auditId) async {
     final response = await _dio.get('/audits/$auditId/results');
+    return response.data;
+  }
+
+  Future<Map<String, dynamic>> getForensics(String auditId) async {
+    final response = await _dio.get('/audits/$auditId/forensics');
+    return response.data;
+  }
+
+  Future<Map<String, dynamic>> getEntitlement(String auditId) async {
+    final response = await _dio.get('/audits/$auditId/entitlement');
     return response.data;
   }
 }
